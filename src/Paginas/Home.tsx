@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import FirebaseAuthButton from '../components/FirebaseAuthButton';
 import { gameCatalog, type GameDefinition } from '../data/games';
 
 type IconName =
@@ -62,8 +63,6 @@ export default function Home() {
     const [selectedGameId, setSelectedGameId] = useState(games[0]?.id ?? '');
     const [query, setQuery] = useState('');
     const [searchOpen, setSearchOpen] = useState(false);
-    const [isLoggedIn, setIsLoggedIn] = useState(false);
-    const [userName, setUserName] = useState('');
     const [time, setTime] = useState('');
     useEffect(() => {
         const tick = () => {
@@ -93,19 +92,7 @@ export default function Home() {
             <div className="console-layer">
                 <header className="console-topbar">
                     <div className="player-profile">
-                        {isLoggedIn ? (
-                            <>
-                                <div className="player-avatar">{userName.slice(0, 2).toUpperCase()}</div>
-                                <div className="player-details">
-                                    <strong>{userName}</strong>
-                                </div>
-                            </>
-                        ) : (
-                            <button className="login-button" type="button" onClick={() => { setIsLoggedIn(true); setUserName('Jugador'); }}>
-                                <span className="login-button__icon"><Icon name="play" size={15} /></span>
-                                Iniciar sesión
-                            </button>
-                        )}
+                        <FirebaseAuthButton variant="console" align="left" />
                     </div>
                     <div className="system-status">
                         <span>{time}</span>

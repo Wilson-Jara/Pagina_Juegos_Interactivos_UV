@@ -1,0 +1,171 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — Play// Arcade (juegosinteractivoscam)
+// ===============================================================
+//
+// This security rules file enforces the data structures and moderation
+// invariants defined in `src/lib/firebase.ts` and `src/lib/leaderboard.ts`:
+//
+// 1. Collection: /games/{gameId}/scores/{scoreId}
+//    Document ID: Auto-generated Firestore ID (`scoreId`); `gameId` matches `^[a-z0-9-]{1,40}$`
+//    Access:
+//      - get, list (read): Public (`true`) so all visitors can view the Top 15 leaderboard
+//      - create: Public (unauthenticated or authenticated) with strict schema, canonical
+//        normalization, blacklist cross-check, score range, and server timestamp validation
+//      - update: Never allowed (`false` — scores are immutable)
+//      - delete: Moderator only (`isAdmin()`; supports deleting legacy docs lacking `normalizedName`)
+//    Fields (strict — no extraneous fields permitted):
+//      - name: string (required, 1..20 chars, trimmed, immutable) - Display nickname
+//      - normalizedName: string (required, 1..20 chars, `^[a-z0-9]+$`, must equal canonical
+//        normalization of `name` and must NOT exist in `/bannedNames/{normalizedName}`)
+//      - score: int (required, 1..9999, immutable) - Validated arcade score
+//      - createdAt: timestamp (required, must equal `request.time`, immutable) - Server timestamp
+//
+// 2. Collection: /bannedNames/{normalizedName}
+//    Document ID: `normalizedName` matching `^[a-z0-9]{1,20}$`
+//    Access:
+//      - get: Public (`true`) so clients can check a single candidate normalized name via `getDoc`
+//        without exposing the full list of banned words
+//      - list: Moderator only (`isAdmin()`) for the moderation blacklist panel
+//      - create, update: Moderator only (`isAdmin()`) with strict schema validation
+//      - delete: Moderator only (`isAdmin()`) to unban a name
+//    Fields (strict — no extraneous fields permitted):
+//      - originalName: string (required, 1..20 chars) - Trimmed display sample that was banned
+//      - normalizedName: string (required, must equal `{normalizedName}` doc ID) - Canonical key
+//      - bannedBy: string (required, must equal `'wilsonjara101@gmail.com'`) - Moderator email
+//      - bannedAt: timestamp (required, must equal `request.time`) - Server timestamp
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated via Firebase Auth
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Sole moderator identity (`FIREBASE_ADMIN_EMAIL` in `src/lib/firebase.ts`).
+    // Intentionally does NOT require `email_verified == true` because this Email/Password
+    // admin account is manually provisioned in Firebase Console.
+    function isAdmin() {
+      return isAuthenticated() &&
+        ('email' in request.auth.token) &&
+        request.auth.token.email == 'wilsonjara101@gmail.com';
+    }
+
+    // Validate that all required fields are present on the incoming document
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate that the incoming document contains ONLY explicitly allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate string type and inclusive character length bounds
+    function validStringLength(field, minLen, maxLen) {
+      return request.resource.data[field] is string &&
+        request.resource.data[field].size() >= minLen &&
+        request.resource.data[field].size() <= maxLen;
+    }
+
+    // Validate game identifier path segment (e.g., 'flappy', 'flappy-bird')
+    function isValidGameId(gameId) {
+      return gameId is string &&
+        gameId.matches('^[a-z0-9-]{1,40}$');
+    }
+
+    // Canonical player-name normalization shared 1:1 with `normalizePlayerName`
+    // in `src/lib/leaderboard.ts`. Includes uppercase accented characters in
+    // character classes so normalization is invariant regardless of Unicode vs.
+    // ASCII case-folding in `.lower()`.
+    function canonicalNormalizedName(rawName) {
+      return rawName
+        .lower()
+        .replace('[áàäâãÁÀÄÂÃ]', 'a')
+        .replace('[éèëêÉÈËÊ]', 'e')
+        .replace('[íìïîÍÌÏÎ]', 'i')
+        .replace('[óòöôõÓÒÖÔÕ]', 'o')
+        .replace('[úùüûÚÙÜÛ]', 'u')
+        .replace('[ñÑ]', 'n')
+        .replace('[^a-z0-9]+', '');
+    }
+
+    // Verify that the normalized nickname is not present in `/bannedNames`
+    function isNameNotBanned(normalizedName) {
+      return !exists(/databases/$(database)/documents/bannedNames/$(normalizedName));
+    }
+
+    // ===============================================================
+    // Domain Validators (Used across write operations)
+    // ===============================================================
+
+    // Validate a new leaderboard score entry in `/games/{gameId}/scores/{scoreId}`
+    function isValidScore(data, gameId) {
+      let fields = ['name', 'normalizedName', 'score', 'createdAt'];
+      return isValidGameId(gameId) &&
+        hasRequiredFields(fields) &&
+        hasOnlyAllowedFields(fields) &&
+        validStringLength('name', 1, 20) &&
+        data.name == data.name.trim() &&
+        validStringLength('normalizedName', 1, 20) &&
+        data.normalizedName.matches('^[a-z0-9]+$') &&
+        canonicalNormalizedName(data.name) == data.normalizedName &&
+        isNameNotBanned(data.normalizedName) &&
+        data.score is int &&
+        data.score > 0 &&
+        data.score <= 9999 &&
+        data.createdAt is timestamp &&
+        data.createdAt == request.time;
+    }
+
+    // Validate a blacklist document in `/bannedNames/{normalizedName}` (both create & update)
+    function isValidBannedName(data, normalizedName) {
+      let fields = ['originalName', 'normalizedName', 'bannedBy', 'bannedAt'];
+      return normalizedName is string &&
+        normalizedName.matches('^[a-z0-9]{1,20}$') &&
+        hasRequiredFields(fields) &&
+        hasOnlyAllowedFields(fields) &&
+        data.normalizedName is string &&
+        data.normalizedName == normalizedName &&
+        validStringLength('originalName', 1, 20) &&
+        data.bannedBy is string &&
+        data.bannedBy == 'wilsonjara101@gmail.com' &&
+        data.bannedAt is timestamp &&
+        data.bannedAt == request.time;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Arcade game leaderboards
+    match /games/{gameId}/scores/{scoreId} {
+      allow read: if true;
+      allow create: if isValidScore(request.resource.data, gameId);
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // Moderated nickname blacklist
+    match /bannedNames/{normalizedName} {
+      allow get: if true;
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidBannedName(request.resource.data, normalizedName);
+      allow update: if isAdmin() && isValidBannedName(request.resource.data, normalizedName);
+      allow delete: if isAdmin();
+    }
+
+    // Default deny for all other collections and documents
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

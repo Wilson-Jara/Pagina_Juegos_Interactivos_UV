@@ -1,21 +1,38 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { onAuthStateChanged, signInWithEmailAndPassword, signOut, type User } from 'firebase/auth';
-import {
-    FIREBASE_ADMIN_EMAIL,
-    FIREBASE_ADMIN_USERNAME,
-    firebaseAuth,
-    isFirebaseConfigured,
-} from '../lib/firebase';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { FIREBASE_ADMIN_USERNAME, isFirebaseConfigured } from '../lib/firebase';
+import { useAdminAuth } from '../lib/auth';
 
-export default function FirebaseAuthButton() {
-    const [user, setUser] = useState<User | null>(null);
+type FirebaseAuthButtonProps = {
+    variant?: 'navbar' | 'console';
+    align?: 'left' | 'right';
+};
+
+export default function FirebaseAuthButton({
+    variant = 'navbar',
+    align = 'right',
+}: FirebaseAuthButtonProps) {
+    const { user, isAdmin, signInAdmin, signOutAdmin } = useAdminAuth();
     const [open, setOpen] = useState(false);
     const [username, setUsername] = useState('');
     const [password, setPassword] = useState('');
     const [message, setMessage] = useState('');
     const [loading, setLoading] = useState(false);
+    const containerRef = useRef<HTMLDivElement | null>(null);
 
-    useEffect(() => onAuthStateChanged(firebaseAuth, setUser), []);
+    useEffect(() => {
+        if (!open) {
+            return;
+        }
+
+        const handleOutsideClick = (event: MouseEvent): void => {
+            if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+                setOpen(false);
+            }
+        };
+
+        document.addEventListener('mousedown', handleOutsideClick);
+        return () => document.removeEventListener('mousedown', handleOutsideClick);
+    }, [open]);
 
     const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
         event.preventDefault();
@@ -23,39 +40,51 @@ export default function FirebaseAuthButton() {
         setMessage('Entrando...');
 
         try {
-            if (username.trim().toLowerCase() !== FIREBASE_ADMIN_USERNAME.toLowerCase()) {
-                setMessage('Usuario no válido.');
-                return;
-            }
-
-            await signInWithEmailAndPassword(firebaseAuth, FIREBASE_ADMIN_EMAIL, password);
+            await signInAdmin(username, password);
             setPassword('');
             setUsername('');
             setMessage('');
             setOpen(false);
-        } catch {
-            setMessage('No se pudo iniciar sesión.');
+        } catch (error) {
+            if (error instanceof Error && error.message === 'INVALID_ADMIN_USERNAME') {
+                setMessage('Usuario administrador no válido.');
+            } else {
+                setMessage('No se pudo iniciar sesión.');
+            }
         } finally {
             setLoading(false);
         }
     };
 
     const handleLogout = async (): Promise<void> => {
-        await signOut(firebaseAuth);
+        await signOutAdmin();
         setOpen(false);
     };
 
+    const buttonClassName = variant === 'console'
+        ? `login-button ${isAdmin ? 'login-button--admin' : ''}`
+        : `visual-login ${isAdmin ? 'visual-login--admin' : ''}`;
+
     return (
-        <div className="firebase-auth">
+        <div ref={containerRef} className={`firebase-auth firebase-auth--${align}`}>
             <button
-                className="visual-login"
+                className={buttonClassName}
                 type="button"
                 disabled={!isFirebaseConfigured}
                 aria-expanded={open}
                 onClick={() => setOpen((isOpen) => !isOpen)}
             >
-                <span>🔒</span>
-                {user ? FIREBASE_ADMIN_USERNAME : 'Iniciar sesión'}
+                {variant === 'console' ? (
+                    <>
+                        <span className="login-button__icon">{isAdmin ? '🛡️' : '🔒'}</span>
+                        <span>{isAdmin ? `Admin: ${FIREBASE_ADMIN_USERNAME}` : 'Acceso admin'}</span>
+                    </>
+                ) : (
+                    <>
+                        <span>{isAdmin ? '🛡️' : '🔒'}</span>
+                        <span>{user ? FIREBASE_ADMIN_USERNAME : 'Admin'}</span>
+                    </>
+                )}
             </button>
 
             {open && (
@@ -63,8 +92,12 @@ export default function FirebaseAuthButton() {
                     {user ? (
                         <>
                             <strong>Sesión admin activa</strong>
-                            <small>{FIREBASE_ADMIN_USERNAME}</small>
-                            <button className="firebase-auth__submit firebase-auth__submit--logout" type="button" onClick={() => void handleLogout()}>
+                            <small>{FIREBASE_ADMIN_USERNAME} · Moderación habilitada</small>
+                            <button
+                                className="firebase-auth__submit firebase-auth__submit--logout"
+                                type="button"
+                                onClick={() => void handleLogout()}
+                            >
                                 Cerrar sesión
                             </button>
                         </>

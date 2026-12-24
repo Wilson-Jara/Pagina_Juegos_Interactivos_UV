@@ -1,62 +1,42 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
+import { isFirebaseConfigured } from '../lib/firebase';
 import {
-    addDoc,
-    collection,
-    limit,
-    onSnapshot,
-    orderBy,
-    query,
-    serverTimestamp,
-} from 'firebase/firestore';
-import {
-    FIREBASE_ADMIN_EMAIL,
-    firebaseAuth,
-    firestore,
-    isFirebaseConfigured,
-} from '../lib/firebase';
-
-const FIRESTORE_GAME_ID = 'flappy';
-
-type ScoreRow = {
-    score: number;
-};
+    FIRESTORE_FLAPPY_GAME_ID,
+    LeaderboardValidationError,
+    submitLeaderboardScore,
+    TOP_SCORES_LIMIT,
+    useLeaderboardScores,
+} from '../lib/leaderboard';
 
 export default function FirebaseRecordPrompt() {
-    const [scores, setScores] = useState<ScoreRow[]>([]);
+    const { scores, loading } = useLeaderboardScores(FIRESTORE_FLAPPY_GAME_ID);
     const [pendingScore, setPendingScore] = useState<number | null>(null);
-    const [user, setUser] = useState<User | null>(null);
+    const [savedNotice, setSavedNotice] = useState('');
     const [name, setName] = useState('');
     const [message, setMessage] = useState('');
-    const [scoresLoaded, setScoresLoaded] = useState(false);
+    const [saving, setSaving] = useState(false);
 
     useEffect(() => {
         if (!isFirebaseConfigured) {
             return;
         }
 
-        const scoresRef = collection(firestore, 'games', FIRESTORE_GAME_ID, 'scores');
-        const scoresQuery = query(scoresRef, orderBy('score', 'desc'), limit(15));
-        const unsubscribeScores = onSnapshot(scoresQuery, (snapshot) => {
-            setScores(snapshot.docs.map((document) => ({
-                score: Number(document.data().score ?? 0),
-            })));
-            setScoresLoaded(true);
-        });
-        const unsubscribeAuth = onAuthStateChanged(firebaseAuth, setUser);
         const handleGameOver = (event: Event): void => {
             const detail = (event as CustomEvent<{ gameId?: string; score?: number }>).detail;
 
-            if (detail?.gameId === FIRESTORE_GAME_ID) {
+            if (detail?.gameId === FIRESTORE_FLAPPY_GAME_ID) {
                 setPendingScore(Number(detail.score ?? 0));
+                setSavedNotice('');
                 setMessage('');
             }
         };
+
         const handleRestart = (event: Event): void => {
             const detail = (event as CustomEvent<{ gameId?: string }>).detail;
 
-            if (detail?.gameId === FIRESTORE_GAME_ID) {
+            if (detail?.gameId === FIRESTORE_FLAPPY_GAME_ID) {
                 setPendingScore(null);
+                setSavedNotice('');
                 setMessage('');
             }
         };
@@ -65,83 +45,83 @@ export default function FirebaseRecordPrompt() {
         window.addEventListener('game:restart', handleRestart);
 
         return () => {
-            unsubscribeScores();
-            unsubscribeAuth();
             window.removeEventListener('game:over', handleGameOver);
             window.removeEventListener('game:restart', handleRestart);
         };
     }, []);
 
+    const lowestTopScore = scores[scores.length - 1]?.score ?? 0;
     const qualifies = pendingScore !== null
         && pendingScore > 0
-        && (scores.length < 15 || pendingScore > scores[scores.length - 1].score);
-    const isAdmin = user?.email?.toLowerCase() === FIREBASE_ADMIN_EMAIL;
+        && (scores.length < TOP_SCORES_LIMIT || pendingScore > lowestTopScore);
 
     const handleSave = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
         event.preventDefault();
 
-        if (!isAdmin || pendingScore === null || !qualifies) {
+        if (saving || pendingScore === null || !qualifies) {
             return;
         }
 
-        const cleanName = name.trim().slice(0, 20);
-
-        if (!cleanName) {
-            setMessage('Escribe un nombre.');
-            return;
-        }
-
+        setSaving(true);
         setMessage('Guardando...');
 
         try {
-            await addDoc(collection(firestore, 'games', FIRESTORE_GAME_ID, 'scores'), {
-                name: cleanName,
-                score: Math.round(pendingScore),
-                createdAt: serverTimestamp(),
-            });
+            await submitLeaderboardScore(FIRESTORE_FLAPPY_GAME_ID, name, pendingScore);
             setName('');
             setPendingScore(null);
-            setMessage('Récord guardado.');
-        } catch {
-            setMessage('No se pudo guardar el récord.');
+            setMessage('');
+            setSavedNotice('¡Récord guardado en el Top 15!');
+        } catch (err) {
+            if (err instanceof LeaderboardValidationError) {
+                setMessage(err.message);
+            } else {
+                setMessage('No se pudo guardar el récord (verifica que el nombre no esté bloqueado).');
+            }
+        } finally {
+            setSaving(false);
         }
     };
+
+    if (savedNotice) {
+        return (
+            <div className="firebase-record-prompt firebase-record-prompt--saved" role="status" aria-live="polite">
+                <strong>{savedNotice}</strong>
+            </div>
+        );
+    }
 
     if (pendingScore === null) {
         return null;
     }
 
-    const lowestTopScore = scores[scores.length - 1]?.score ?? 0;
-
     return (
         <div className="firebase-record-prompt" role="status" aria-live="polite">
-            {!scoresLoaded ? (
+            {loading ? (
                 <small>Comprobando la tabla de récords...</small>
             ) : qualifies ? (
                 <>
-                    <strong>¡Nuevo récord: {pendingScore}!</strong>
-                    {isAdmin ? (
-                        <form onSubmit={(event) => void handleSave(event)}>
-                            <input
-                                value={name}
-                                onChange={(event) => setName(event.target.value)}
-                                maxLength={20}
-                                placeholder="Tu nombre"
-                                aria-label="Nombre para el récord"
-                                required
-                            />
-                            <button type="submit">Guardar</button>
-                        </form>
-                    ) : (
-                        <small>Inicia sesión como Wilson para guardar tu récord.</small>
-                    )}
+                    <strong>¡Nuevo récord Top 15: {pendingScore}!</strong>
+                    <form onSubmit={(event) => void handleSave(event)}>
+                        <input
+                            value={name}
+                            onChange={(event) => setName(event.target.value)}
+                            maxLength={20}
+                            placeholder="Escribe tu nombre"
+                            aria-label="Nombre para el récord"
+                            disabled={saving}
+                            required
+                        />
+                        <button type="submit" disabled={saving}>
+                            {saving ? '...' : 'Guardar'}
+                        </button>
+                    </form>
                 </>
             ) : (
                 <small>
                     Puntaje: {pendingScore}. Para entrar al Top 15 debes superar {lowestTopScore}.
                 </small>
             )}
-            {message && <small>{message}</small>}
+            {message && <small className="firebase-record-prompt__error">{message}</small>}
         </div>
     );
 }

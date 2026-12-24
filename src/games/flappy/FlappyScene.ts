@@ -94,6 +94,15 @@ class Sfx {
     hit(): void {
         this.tone(320, 80, 0.3, 'sawtooth', 0.08);
     }
+
+    dispose(): void {
+        const ctx = this.ctx;
+        this.ctx = null;
+
+        if (ctx && ctx.state !== 'closed') {
+            void ctx.close().catch(() => undefined);
+        }
+    }
 }
 
 export class FlappyScene extends AbstractPhaserScene {
@@ -109,6 +118,7 @@ export class FlappyScene extends AbstractPhaserScene {
     private lives = MAX_LIVES;
     private bestRun = 0;
     private best = 0;
+    private isNewBestRun = false;
     private pipeSpeed = EASY_PIPE_SPEED;
     private pipeGap = EASY_PIPE_GAP;
     private distanceToNextPipe = 0;
@@ -137,9 +147,7 @@ export class FlappyScene extends AbstractPhaserScene {
     private retryButton!: Phaser.GameObjects.Image;
     private overTitle!: Phaser.GameObjects.Text;
     private overScoreLabel!: Phaser.GameObjects.Text;
-    private overScoreValue!: Phaser.GameObjects.Text;
     private overBestLabel!: Phaser.GameObjects.Text;
-    private overBestValue!: Phaser.GameObjects.Text;
     private overNew!: Phaser.GameObjects.Text;
     private overHint!: Phaser.GameObjects.Text;
     private retryNote!: Phaser.GameObjects.Text;
@@ -159,11 +167,19 @@ export class FlappyScene extends AbstractPhaserScene {
         this.input.keyboard?.on('keydown-UP', this.handleTap);
         this.scale.on(Phaser.Scale.Events.RESIZE, this.handleResize);
 
-        this.events.once(Phaser.Scenes.Events.DESTROY, () => {
+        const cleanup = (): void => {
+            this.input.off('pointerdown', this.handleTap);
+            this.input.keyboard?.off('keydown-SPACE', this.handleTap);
+            this.input.keyboard?.off('keydown-UP', this.handleTap);
             this.scale.off(Phaser.Scale.Events.RESIZE, this.handleResize);
-        });
+            this.sfx.dispose();
+        };
+
+        this.events.once(Phaser.Scenes.Events.SHUTDOWN, cleanup);
+        this.events.once(Phaser.Scenes.Events.DESTROY, cleanup);
 
         this.buildWorld();
+        this.resetRun();
     }
 
     protected updateScene(time: number, delta: number): void {
@@ -281,7 +297,95 @@ export class FlappyScene extends AbstractPhaserScene {
     };
 
     private readonly handleResize = (): void => {
+        const prevU = this.u || 1;
+        const prevGroundY = this.groundY || 1;
+        const prevBirdX = this.birdX;
+        const birdNormalizedY = this.bird ? this.bird.y / prevGroundY : 0.47;
+        const birdNormalizedVy = this.birdVy / prevU;
+        const birdRotation = this.bird ? this.bird.rotation : 0;
+        const groundTileX = this.ground ? this.ground.tilePositionX : 0;
+        const normalizedDistNextPipe = this.distanceToNextPipe / prevU;
+        const activePipes = this.pipes
+            .filter((pipe) => pipe.active)
+            .map((pipe) => ({
+                offsetUnitsX: (pipe.x - prevBirdX) / prevU,
+                normalizedGapY: pipe.gapY / prevGroundY,
+                gapUnits: pipe.gap / prevU,
+                scored: pipe.scored,
+            }));
+
         this.buildWorld();
+
+        this.ground.tilePositionX = groundTileX;
+        this.distanceToNextPipe = normalizedDistNextPipe * this.u;
+
+        activePipes.forEach((snapshot, index) => {
+            const pipe = this.pipes[index];
+
+            if (!pipe) {
+                return;
+            }
+
+            pipe.active = true;
+            pipe.scored = snapshot.scored;
+            pipe.x = this.birdX + snapshot.offsetUnitsX * this.u;
+            pipe.gapY = snapshot.normalizedGapY * this.groundY;
+            pipe.gap = snapshot.gapUnits * this.u;
+            this.layoutPipe(pipe);
+            pipe.topCap.setVisible(true);
+            pipe.bottomCap.setVisible(true);
+        });
+
+        if (this.phase === 'ready') {
+            this.bird.setPosition(this.birdX, this.birdBaseY);
+            this.bird.setRotation(0);
+            this.bird.anims.play('fb-flap');
+            this.updateLivesUi();
+            this.startReadyHintTween();
+            return;
+        }
+
+        this.readyTitle.setVisible(false);
+        this.readyHint.setVisible(false);
+        this.readyShortcut.setVisible(false);
+        this.readyLives.setVisible(false);
+
+        if (this.phase === 'play') {
+            const clampedY = Phaser.Math.Clamp(
+                birdNormalizedY * this.groundY,
+                BIRD_RADIUS * this.u,
+                this.groundY - BIRD_RADIUS * this.u,
+            );
+            this.bird.setPosition(this.birdX, clampedY);
+            this.bird.setRotation(birdRotation);
+            this.birdVy = birdNormalizedVy * this.u;
+            this.bird.anims.play('fb-flap');
+            this.scoreText.setText(String(this.score)).setVisible(true);
+            this.updateLivesUi();
+            return;
+        }
+
+        if (this.phase === 'dying') {
+            const clampedY = Phaser.Math.Clamp(
+                birdNormalizedY * this.groundY,
+                BIRD_RADIUS * this.u,
+                this.groundY - BIRD_RADIUS * this.u,
+            );
+            this.bird.setPosition(this.birdX, clampedY);
+            this.bird.setRotation(birdRotation);
+            this.birdVy = birdNormalizedVy * this.u;
+            this.bird.anims.stop();
+            this.bird.setTexture('fb-bird-1');
+            this.scoreText.setText(String(this.score)).setVisible(true);
+            this.updateLivesUi();
+            return;
+        }
+
+        this.bird.setPosition(this.birdX, this.groundY - BIRD_RADIUS * this.u);
+        this.bird.setRotation(Math.PI / 2);
+        this.bird.anims.stop();
+        this.bird.setTexture('fb-bird-1');
+        this.applyGameOverUi(false);
     };
 
     private startPlay(): void {
@@ -411,32 +515,39 @@ export class FlappyScene extends AbstractPhaserScene {
         }
     }
 
-    private showGameOver(): void {
-        this.phase = 'over';
-
-        this.bestRun = Math.max(this.bestRun, this.score);
-        const isNewBest = this.bestRun > this.best;
-
-        if (isNewBest) {
-            this.best = this.bestRun;
-            this.saveBest(this.best);
+    private getMedalTextureKey(score: number): string {
+        if (score >= 40) {
+            return 'fb-medal-platinum';
         }
 
+        if (score >= 30) {
+            return 'fb-medal-gold';
+        }
+
+        if (score >= 20) {
+            return 'fb-medal-silver';
+        }
+
+        if (score >= 10) {
+            return 'fb-medal-bronze';
+        }
+
+        return '';
+    }
+
+    private applyGameOverUi(animate: boolean): void {
         this.overScoreLabel.setText(`Puntaje: ${this.bestRun}`);
         this.overBestLabel.setText(`Mejor: ${this.best}`);
-        this.overNew.setVisible(isNewBest);
+        this.overNew.setVisible(this.isNewBestRun);
         this.lifeDots.forEach((dot) => dot.setVisible(false));
 
-        const medalKey = this.bestRun >= 40
-            ? 'fb-medal-platinum'
-            : this.bestRun >= 30
-                ? 'fb-medal-gold'
-                : this.bestRun >= 20
-                    ? 'fb-medal-silver'
-                    : this.bestRun >= 10
-                        ? 'fb-medal-bronze'
-                        : '';
-        this.medal.setVisible(false).setTexture(medalKey || 'fb-medal-bronze');
+        const medalKey = this.getMedalTextureKey(this.bestRun);
+
+        if (medalKey) {
+            this.medal.setTexture(medalKey).setVisible(true);
+        } else {
+            this.medal.setVisible(false);
+        }
 
         this.scoreText.setVisible(false);
         this.overShade.setVisible(true);
@@ -447,12 +558,45 @@ export class FlappyScene extends AbstractPhaserScene {
         this.overHint.setVisible(true);
         this.retryNote.setVisible(true);
 
-        this.tweens.add({
-            targets: [this.overShade, this.overTitle, this.overScoreLabel, this.overBestLabel, this.retryButton, this.overHint, this.retryNote],
-            alpha: { from: 0, to: 1 },
-            duration: 180,
-        });
+        if (animate) {
+            const targets: Phaser.GameObjects.GameObject[] = [
+                this.overShade,
+                this.overTitle,
+                this.overScoreLabel,
+                this.overBestLabel,
+                this.retryButton,
+                this.overHint,
+                this.retryNote,
+            ];
 
+            if (medalKey) {
+                targets.push(this.medal);
+            }
+
+            if (this.isNewBestRun) {
+                targets.push(this.overNew);
+            }
+
+            this.tweens.add({
+                targets,
+                alpha: { from: 0, to: 1 },
+                duration: 180,
+            });
+        }
+    }
+
+    private showGameOver(): void {
+        this.phase = 'over';
+
+        this.bestRun = Math.max(this.bestRun, this.score);
+        this.isNewBestRun = this.bestRun > this.best;
+
+        if (this.isNewBestRun) {
+            this.best = this.bestRun;
+            this.saveBest(this.best);
+        }
+
+        this.applyGameOverUi(true);
         this.emitLeaderboardEvent('game:over', { gameId: LEADERBOARD_GAME_ID, score: this.bestRun });
     }
 
@@ -460,7 +604,19 @@ export class FlappyScene extends AbstractPhaserScene {
         this.emitLeaderboardEvent('game:restart', { gameId: LEADERBOARD_GAME_ID });
         this.lives = MAX_LIVES;
         this.bestRun = 0;
+        this.isNewBestRun = false;
         this.resetLife();
+    }
+
+    private startReadyHintTween(): void {
+        this.hintTween?.stop();
+        this.hintTween = this.tweens.add({
+            targets: this.readyHint,
+            alpha: { from: 1, to: 0.3 },
+            duration: 620,
+            yoyo: true,
+            repeat: -1,
+        });
     }
 
     private resetLife(): void {
@@ -484,9 +640,7 @@ export class FlappyScene extends AbstractPhaserScene {
         this.retryButton.setVisible(false);
         this.overTitle.setVisible(false);
         this.overScoreLabel.setVisible(false);
-        this.overScoreValue.setVisible(false);
         this.overBestLabel.setVisible(false);
-        this.overBestValue.setVisible(false);
         this.overNew.setVisible(false);
         this.overHint.setVisible(false);
         this.retryNote.setVisible(false);
@@ -496,14 +650,7 @@ export class FlappyScene extends AbstractPhaserScene {
         this.readyShortcut.setVisible(true);
         this.readyLives.setVisible(true);
         this.updateLivesUi();
-        this.hintTween?.stop();
-        this.hintTween = this.tweens.add({
-            targets: this.readyHint,
-            alpha: { from: 1, to: 0.3 },
-            duration: 620,
-            yoyo: true,
-            repeat: -1,
-        });
+        this.startReadyHintTween();
     }
 
     private emitLeaderboardEvent(type: 'game:over' | 'game:restart', detail: { gameId: string; score?: number }): void {
@@ -745,29 +892,11 @@ export class FlappyScene extends AbstractPhaserScene {
             color: '#f4f044',
         }).setOrigin(0.5).setScale(this.u).setDepth(10).setVisible(false);
 
-        this.overScoreValue = this.add.text(panelX + 34 * this.u, panelY - 8 * this.u, '0', {
-            ...uiFont,
-            fontSize: '42px',
-            fontStyle: 'bold',
-            color: '#ffffff',
-            stroke: '#7c5e1e',
-            strokeThickness: 7,
-        }).setOrigin(0, 0.5).setScale(this.u).setDepth(10).setVisible(false);
-
         this.overBestLabel = this.add.text(panelX, panelY + 28 * this.u, 'Mejor: 0', {
             ...uiFont,
             fontSize: '15px',
             color: '#f4f044',
         }).setOrigin(0.5).setScale(this.u).setDepth(10).setVisible(false);
-
-        this.overBestValue = this.add.text(panelX + 34 * this.u, panelY + 56 * this.u, '0', {
-            ...uiFont,
-            fontSize: '42px',
-            fontStyle: 'bold',
-            color: '#ffffff',
-            stroke: '#7c5e1e',
-            strokeThickness: 7,
-        }).setOrigin(0, 0.5).setScale(this.u).setDepth(10).setVisible(false);
 
         this.overNew = this.add.text(panelX + 118 * this.u, panelY - 58 * this.u, '¡NUEVO!', {
             ...uiFont,
@@ -797,10 +926,8 @@ export class FlappyScene extends AbstractPhaserScene {
             color: '#9b97a5',
         }).setOrigin(0.5).setScale(this.u).setDepth(10).setVisible(false);
 
-        this.medal = this.add.image(panelX - 102 * this.u, panelY + 26 * this.u, 'fb-medal-bronze')
+        this.medal = this.add.image(panelX - 106 * this.u, panelY + 2 * this.u, 'fb-medal-bronze')
             .setScale(this.u).setDepth(10).setVisible(false);
-
-        this.resetRun();
     }
 
     private destroyWorld(): void {
@@ -821,9 +948,7 @@ export class FlappyScene extends AbstractPhaserScene {
         this.retryButton?.destroy();
         this.overTitle?.destroy();
         this.overScoreLabel?.destroy();
-        this.overScoreValue?.destroy();
         this.overBestLabel?.destroy();
-        this.overBestValue?.destroy();
         this.overNew?.destroy();
         this.overHint?.destroy();
         this.retryNote?.destroy();
