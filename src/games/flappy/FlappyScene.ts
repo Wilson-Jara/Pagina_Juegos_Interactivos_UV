@@ -1,7 +1,7 @@
 import * as Phaser from 'phaser';
 import { AbstractPhaserScene } from '../../engine/AbstractPhaserScene';
 import { getLatestCameraFrame } from '../../engine/cameraInput';
-import type { TrackedHand } from '../../engine/types';
+import { evaluateHandOpen } from '../../engine/handGesture';
 
 const DESIGN_H = 720;
 const GRAVITY = 1008;
@@ -123,6 +123,8 @@ export class FlappyScene extends AbstractPhaserScene {
     private pipeGap = EASY_PIPE_GAP;
     private distanceToNextPipe = 0;
     private lastCameraTimestamp = -1;
+    private lastCameraSeenAt = Number.NEGATIVE_INFINITY;
+    private handOpen = false;
     private lastHandFlapAt = Number.NEGATIVE_INFINITY;
     private handRequiresClose = false;
 
@@ -167,11 +169,16 @@ export class FlappyScene extends AbstractPhaserScene {
         this.input.keyboard?.on('keydown-UP', this.handleTap);
         this.scale.on(Phaser.Scale.Events.RESIZE, this.handleResize);
 
+        let cleanedUp = false;
         const cleanup = (): void => {
-            this.input.off('pointerdown', this.handleTap);
-            this.input.keyboard?.off('keydown-SPACE', this.handleTap);
-            this.input.keyboard?.off('keydown-UP', this.handleTap);
-            this.scale.off(Phaser.Scale.Events.RESIZE, this.handleResize);
+            if (cleanedUp) {
+                return;
+            }
+            cleanedUp = true;
+            this.input?.off('pointerdown', this.handleTap);
+            this.input?.keyboard?.off('keydown-SPACE', this.handleTap);
+            this.input?.keyboard?.off('keydown-UP', this.handleTap);
+            this.scale?.off(Phaser.Scale.Events.RESIZE, this.handleResize);
             this.sfx.dispose();
         };
 
@@ -221,27 +228,29 @@ export class FlappyScene extends AbstractPhaserScene {
         this.sfx.flap();
     }
 
-    private updateHandInput(_time: number): void {
+    private updateHandInput(time: number): void {
         const frame = getLatestCameraFrame();
 
-        if (!frame || frame.timestamp <= this.lastCameraTimestamp) {
+        if (!frame) {
+            this.handOpen = false;
             return;
         }
 
-        this.lastCameraTimestamp = frame.timestamp;
-        const hand = frame.hands[0];
-        const handOpen = hand && this.isHandOpen(hand);
+        if (frame.timestamp !== this.lastCameraTimestamp) {
+            this.lastCameraTimestamp = frame.timestamp;
+            this.lastCameraSeenAt = time;
 
-        if (this.handRequiresClose) {
-            if (handOpen) {
-                return;
+            const nextOpen = evaluateHandOpen(frame.hands[0], this.handOpen);
+            this.handOpen = nextOpen;
+
+            if (this.handRequiresClose && !nextOpen) {
+                this.handRequiresClose = false;
             }
-
-            this.handRequiresClose = false;
-            return;
+        } else if (time - this.lastCameraSeenAt > 450) {
+            this.handOpen = false;
         }
 
-        if (!handOpen) {
+        if (!this.handOpen || this.handRequiresClose) {
             return;
         }
 
@@ -250,30 +259,6 @@ export class FlappyScene extends AbstractPhaserScene {
         }
 
         this.flap();
-    }
-
-    private isHandOpen(hand: TrackedHand): boolean {
-        const landmarks = hand.landmarks;
-
-        if (landmarks.length < 21) {
-            return false;
-        }
-
-        const tips = [8, 12, 16, 20];
-        const joints = [5, 9, 13, 17];
-        let extended = 0;
-
-        for (let index = 0; index < tips.length; index += 1) {
-            if (landmarks[tips[index]].y < landmarks[joints[index]].y) {
-                extended += 1;
-            }
-        }
-
-        if (Math.abs(landmarks[4].x - landmarks[3].x) > 0.04) {
-            extended += 1;
-        }
-
-        return extended >= 3;
     }
 
     private readonly handleTap = (): void => {
@@ -403,8 +388,9 @@ export class FlappyScene extends AbstractPhaserScene {
     }
 
     private updatePlay(dt: number): void {
-        this.birdVy = Math.min(this.birdVy + GRAVITY * this.u * dt, MAX_FALL_SPEED * this.u);
-        this.bird.y += this.birdVy * dt;
+        const prevVy = this.birdVy;
+        this.birdVy = Math.min(prevVy + GRAVITY * this.u * dt, MAX_FALL_SPEED * this.u);
+        this.bird.y += 0.5 * (prevVy + this.birdVy) * dt;
 
         const ceiling = BIRD_RADIUS * this.u;
 
@@ -416,7 +402,8 @@ export class FlappyScene extends AbstractPhaserScene {
         const targetRotation = this.birdVy < 0
             ? -0.42
             : Math.min(1.35, (this.birdVy / (MAX_FALL_SPEED * this.u)) * 1.7);
-        this.bird.rotation += (targetRotation - this.bird.rotation) * Math.min(1, dt * (this.birdVy < 0 ? 14 : 6));
+        const rotRate = this.birdVy < 0 ? 15 : 6.5;
+        this.bird.rotation += (targetRotation - this.bird.rotation) * (1 - Math.exp(-rotRate * dt));
 
         this.distanceToNextPipe -= this.pipeSpeed * this.u * dt;
 
@@ -437,7 +424,7 @@ export class FlappyScene extends AbstractPhaserScene {
             }
 
             pipe.x -= step;
-            this.layoutPipe(pipe);
+            this.syncPipeX(pipe);
 
             if (pipe.x < -CAP_WIDTH * this.u) {
                 this.deactivatePipe(pipe);
@@ -474,9 +461,10 @@ export class FlappyScene extends AbstractPhaserScene {
     }
 
     private updateDying(dt: number): void {
-        this.birdVy = Math.min(this.birdVy + GRAVITY * this.u * dt, MAX_FALL_SPEED * this.u * 1.2);
-        this.bird.y += this.birdVy * dt;
-        this.bird.rotation += (Math.PI / 2 - this.bird.rotation) * Math.min(1, dt * 7);
+        const prevVy = this.birdVy;
+        this.birdVy = Math.min(prevVy + GRAVITY * this.u * dt, MAX_FALL_SPEED * this.u * 1.2);
+        this.bird.y += 0.5 * (prevVy + this.birdVy) * dt;
+        this.bird.rotation += (Math.PI / 2 - this.bird.rotation) * (1 - Math.exp(-7.5 * dt));
 
         if (this.bird.y >= this.groundY - BIRD_RADIUS * this.u) {
             this.bird.y = this.groundY - BIRD_RADIUS * this.u;
@@ -744,6 +732,13 @@ export class FlappyScene extends AbstractPhaserScene {
         pipe.bottomBody.setPosition(pipe.x, bottomTop + capH + bottomBodyHeight / 2);
         pipe.bottomCap.setDisplaySize(CAP_WIDTH * this.u, capH);
         pipe.bottomCap.setPosition(pipe.x, bottomTop + capH / 2);
+    }
+
+    private syncPipeX(pipe: PipePair): void {
+        pipe.topBody.x = pipe.x;
+        pipe.topCap.x = pipe.x;
+        pipe.bottomBody.x = pipe.x;
+        pipe.bottomCap.x = pipe.x;
     }
 
     private deactivatePipe(pipe: PipePair): void {
@@ -1333,10 +1328,10 @@ export const flappyConfig: Phaser.Types.Core.GameConfig = {
     },
     render: {
         antialias: true,
-        antialiasGL: true,
+        antialiasGL: false,
         roundPixels: false,
         transparent: false,
-        clearBeforeRender: true,
+        clearBeforeRender: false,
         powerPreference: 'high-performance',
         skipUnreadyShaders: true,
     },

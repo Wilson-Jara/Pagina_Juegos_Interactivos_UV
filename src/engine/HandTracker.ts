@@ -20,8 +20,15 @@ type VideoFrameSource = HTMLVideoElement & {
     cancelVideoFrameCallback?: (handle: number) => void;
 };
 
-const INFERENCE_WIDTH = 256;
-const INFERENCE_INTERVAL_MS = 30;
+const DEFAULT_INFERENCE_WIDTH = 256;
+const DEFAULT_INFERENCE_INTERVAL_MS = 30;
+const CPU_MIN_INFERENCE_INTERVAL_MS = 42;
+const CPU_MAX_INFERENCE_WIDTH = 224;
+
+export type HandCaptureProfile = {
+    inferenceWidth: number;
+    inferenceIntervalMs: number;
+};
 
 export type HandTrackerOptions = {
     bundleUrl?: string;
@@ -29,6 +36,8 @@ export type HandTrackerOptions = {
     wasmRoot: string;
     maxHands?: number;
     delegate?: 'GPU' | 'CPU';
+    inferenceWidth?: number;
+    inferenceIntervalMs?: number;
     worker?: Worker;
 };
 
@@ -41,9 +50,14 @@ export class HandTracker {
     private running = false;
     private processing = false;
     private workerReady = false;
+    private activeDelegate: 'GPU' | 'CPU' = 'GPU';
+    private requestedWidth: number;
+    private requestedIntervalMs: number;
     private lastInferenceTimestamp = Number.NEGATIVE_INFINITY;
 
     constructor(options: HandTrackerOptions) {
+        this.requestedWidth = options.inferenceWidth ?? DEFAULT_INFERENCE_WIDTH;
+        this.requestedIntervalMs = options.inferenceIntervalMs ?? DEFAULT_INFERENCE_INTERVAL_MS;
         this.worker = options.worker ?? new Worker(new URL('./handWorker.ts', import.meta.url), { type: 'module' });
         this.worker.addEventListener('message', this.handleMessage);
         this.worker.addEventListener('error', this.handleError);
@@ -52,8 +66,8 @@ export class HandTracker {
             bundleUrl: options.bundleUrl ?? DEFAULT_HAND_BUNDLE_URL,
             modelAssetPath: options.modelAssetPath,
             wasmRoot: options.wasmRoot,
-            maxHands: options.maxHands ?? 2,
-            delegate: options.delegate ?? 'CPU',
+            maxHands: options.maxHands ?? 1,
+            delegate: options.delegate ?? 'GPU',
         } satisfies HandWorkerMessage);
     }
 
@@ -62,6 +76,11 @@ export class HandTracker {
         listener: (payload: HandTrackerEvents[EventName]) => void,
     ): () => void {
         return this.events.on(event, listener);
+    }
+
+    setCaptureProfile(profile: HandCaptureProfile): void {
+        this.requestedWidth = Math.max(128, Math.round(profile.inferenceWidth));
+        this.requestedIntervalMs = Math.max(16, Math.round(profile.inferenceIntervalMs));
     }
 
     start(video: HTMLVideoElement): void {
@@ -105,13 +124,29 @@ export class HandTracker {
         this.events.clear();
     }
 
+    private getEffectiveIntervalMs(): number {
+        return this.activeDelegate === 'CPU'
+            ? Math.max(this.requestedIntervalMs, CPU_MIN_INFERENCE_INTERVAL_MS)
+            : this.requestedIntervalMs;
+    }
+
+    private getEffectiveWidth(): number {
+        return this.activeDelegate === 'CPU'
+            ? Math.min(this.requestedWidth, CPU_MAX_INFERENCE_WIDTH)
+            : this.requestedWidth;
+    }
+
     private scheduleFrame(): void {
         const video = this.video as VideoFrameSource | null;
 
-        if (this.running && video?.requestVideoFrameCallback) {
+        if (!this.running) {
+            return;
+        }
+
+        if (video?.requestVideoFrameCallback) {
             this.frameRequestMode = 'video';
             this.frameRequest = video.requestVideoFrameCallback(() => void this.processFrame());
-        } else if (this.running) {
+        } else {
             this.frameRequestMode = 'animation';
             this.frameRequest = requestAnimationFrame(() => void this.processFrame());
         }
@@ -123,19 +158,28 @@ export class HandTracker {
             return;
         }
 
+        const video = this.video;
+
+        // Wait until the webcam has decoded a valid non-empty frame.
+        if (video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
+            this.scheduleFrame();
+            return;
+        }
+
         const captureTimestamp = performance.now();
 
-        if (captureTimestamp - this.lastInferenceTimestamp < INFERENCE_INTERVAL_MS) {
+        if (captureTimestamp - this.lastInferenceTimestamp < this.getEffectiveIntervalMs()) {
             this.scheduleFrame();
             return;
         }
 
         this.lastInferenceTimestamp = captureTimestamp;
         this.processing = true;
-        const video = this.video;
-        const sourceWidth = video.videoWidth || 640;
-        const sourceHeight = video.videoHeight || 480;
-        const resizeScale = Math.min(1, INFERENCE_WIDTH / sourceWidth);
+
+        const sourceWidth = video.videoWidth;
+        const sourceHeight = video.videoHeight;
+        const targetWidth = this.getEffectiveWidth();
+        const resizeScale = Math.min(1, targetWidth / sourceWidth);
         const frameWidth = Math.max(1, Math.round(sourceWidth * resizeScale));
         const frameHeight = Math.max(1, Math.round(sourceHeight * resizeScale));
 
@@ -160,9 +204,9 @@ export class HandTracker {
                 bitmap,
             };
             this.worker.postMessage(message, [bitmap]);
-        } catch (error) {
+        } catch {
+            // Transient frame capture error (e.g. tab backgrounded); continue on next frame.
             this.processing = false;
-            this.events.emit('error', { error: error instanceof Error ? error : new Error(String(error)) });
         } finally {
             this.scheduleFrame();
         }
@@ -171,13 +215,18 @@ export class HandTracker {
     private readonly handleMessage = (event: MessageEvent<HandWorkerResponse>): void => {
         if (event.data.type === 'ready') {
             this.workerReady = true;
+            this.activeDelegate = event.data.delegate;
             this.events.emit('ready', { delegate: event.data.delegate });
         } else if (event.data.type === 'frame') {
             this.processing = false;
             this.events.emit('frame', event.data.frame);
         } else {
             this.processing = false;
-            this.events.emit('error', { error: new Error(event.data.message) });
+
+            if (event.data.fatal) {
+                this.workerReady = false;
+                this.events.emit('error', { error: new Error(event.data.message) });
+            }
         }
     };
 

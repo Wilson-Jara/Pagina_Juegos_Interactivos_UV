@@ -5,7 +5,9 @@ import {
     HandTracker,
 } from '../engine/HandTracker';
 import { clearCameraFrame, publishCameraFrame } from '../engine/cameraInput';
+import { evaluateHandOpen } from '../engine/handGesture';
 import type { CameraFrame } from '../engine/types';
+import { getCameraProfileForFps, getTargetFps, useTargetFps } from '../lib/performanceSettings';
 
 const HAND_CONNECTIONS: ReadonlyArray<[number, number]> = [
     [0, 1], [1, 2], [2, 3], [3, 4],
@@ -16,88 +18,120 @@ const HAND_CONNECTIONS: ReadonlyArray<[number, number]> = [
     [0, 17],
 ];
 
-const overlayContexts = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
+type GestureVisualState = 'none' | 'open' | 'closed';
 
-function drawHandOverlay(canvas: HTMLCanvasElement, frame: CameraFrame): void {
-    const bounds = canvas.getBoundingClientRect();
-    const dpr = window.devicePixelRatio || 1;
-    const width = Math.max(1, Math.round(bounds.width * dpr));
-    const height = Math.max(1, Math.round(bounds.height * dpr));
+type OverlayState = {
+    ctx: CanvasRenderingContext2D | null;
+    cssWidth: number;
+    cssHeight: number;
+    dpr: number;
+    wasEmpty: boolean;
+};
 
-    if (canvas.width !== width || canvas.height !== height) {
-        canvas.width = width;
-        canvas.height = height;
+function drawHandOverlay(
+    canvas: HTMLCanvasElement,
+    overlayState: OverlayState,
+    frame: CameraFrame,
+    isHandOpen: boolean,
+): void {
+    const cssWidth = overlayState.cssWidth;
+    const cssHeight = overlayState.cssHeight;
+
+    if (cssWidth <= 0 || cssHeight <= 0) {
+        return;
     }
 
-    let context = overlayContexts.get(canvas);
+    const dpr = overlayState.dpr;
+    const pixelWidth = Math.max(1, Math.round(cssWidth * dpr));
+    const pixelHeight = Math.max(1, Math.round(cssHeight * dpr));
 
-    if (!context) {
-        context = canvas.getContext('2d') ?? undefined;
-
-        if (context) {
-            overlayContexts.set(canvas, context);
-        }
+    if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+        canvas.width = pixelWidth;
+        canvas.height = pixelHeight;
+        overlayState.wasEmpty = false;
     }
+
+    if (!overlayState.ctx) {
+        overlayState.ctx = canvas.getContext('2d');
+    }
+
+    const context = overlayState.ctx;
 
     if (!context) {
         return;
     }
-
-    context.setTransform(dpr, 0, 0, dpr, 0, 0);
-    context.clearRect(0, 0, bounds.width, bounds.height);
 
     const landmarks = frame.hands[0]?.landmarks;
 
     if (!landmarks || landmarks.length < 21) {
+        if (!overlayState.wasEmpty) {
+            context.setTransform(dpr, 0, 0, dpr, 0, 0);
+            context.clearRect(0, 0, cssWidth, cssHeight);
+            overlayState.wasEmpty = true;
+        }
         return;
     }
 
-    context.strokeStyle = 'rgba(123, 212, 255, 0.9)';
-    context.lineWidth = 2;
-    context.lineCap = 'round';
+    context.setTransform(dpr, 0, 0, dpr, 0, 0);
+    context.clearRect(0, 0, cssWidth, cssHeight);
+    overlayState.wasEmpty = false;
 
     const sourceWidth = Math.max(1, frame.width);
     const sourceHeight = Math.max(1, frame.height);
-    const coverScale = Math.max(bounds.width / sourceWidth, bounds.height / sourceHeight);
+    const coverScale = Math.max(cssWidth / sourceWidth, cssHeight / sourceHeight);
     const renderedWidth = sourceWidth * coverScale;
     const renderedHeight = sourceHeight * coverScale;
-    const cropX = (renderedWidth - bounds.width) / 2;
-    const cropY = (renderedHeight - bounds.height) / 2;
+    const cropX = (renderedWidth - cssWidth) / 2;
+    const cropY = (renderedHeight - cssHeight) / 2;
+
+    // Batch all 21 bone segments into a single stroke draw call.
+    context.strokeStyle = isHandOpen ? 'rgba(184, 241, 75, 0.95)' : 'rgba(123, 212, 255, 0.88)';
+    context.lineWidth = isHandOpen ? 2.4 : 2;
+    context.lineCap = 'round';
+    context.beginPath();
 
     for (const [from, to] of HAND_CONNECTIONS) {
         const start = landmarks[from];
         const end = landmarks[to];
-        const startX = start.x * renderedWidth - cropX;
-        const startY = start.y * renderedHeight - cropY;
-        const endX = end.x * renderedWidth - cropX;
-        const endY = end.y * renderedHeight - cropY;
-
-        context.beginPath();
-        context.moveTo(startX, startY);
-        context.lineTo(endX, endY);
-        context.stroke();
+        context.moveTo(start.x * renderedWidth - cropX, start.y * renderedHeight - cropY);
+        context.lineTo(end.x * renderedWidth - cropX, end.y * renderedHeight - cropY);
     }
 
-    context.fillStyle = '#b8f14b';
+    context.stroke();
+
+    // Batch all 21 joint markers into a single fill draw call.
+    context.fillStyle = isHandOpen ? '#d5ff78' : '#7bd4ff';
+    context.beginPath();
 
     for (const landmark of landmarks) {
         const x = landmark.x * renderedWidth - cropX;
         const y = landmark.y * renderedHeight - cropY;
-        context.beginPath();
+        context.moveTo(x + 3, y);
         context.arc(x, y, 3, 0, Math.PI * 2);
-        context.fill();
     }
+
+    context.fill();
 }
 
 export default function HandCamera() {
+    const [targetFps] = useTargetFps();
     const videoRef = useRef<HTMLVideoElement | null>(null);
     const overlayRef = useRef<HTMLCanvasElement | null>(null);
+    const trackerRef = useRef<HandTracker | null>(null);
     const cameraReadyRef = useRef(false);
     const trackerReadyRef = useRef(false);
+    const handOpenRef = useRef(false);
+    const gestureStateRef = useRef<GestureVisualState>('none');
+
     const [status, setStatus] = useState('Preparando cámara...');
     const [cameraReady, setCameraReady] = useState(false);
     const [trackerReady, setTrackerReady] = useState(false);
     const [delegate, setDelegate] = useState<'GPU' | 'CPU' | null>(null);
+    const [gestureState, setGestureState] = useState<GestureVisualState>('none');
+
+    useEffect(() => {
+        trackerRef.current?.setCaptureProfile(getCameraProfileForFps(targetFps));
+    }, [targetFps]);
 
     useEffect(() => {
         const video = videoRef.current;
@@ -109,6 +143,27 @@ export default function HandCamera() {
 
         let disposed = false;
         let stream: MediaStream | null = null;
+        const initialBounds = overlay.getBoundingClientRect();
+        const overlayState: OverlayState = {
+            ctx: null,
+            cssWidth: initialBounds.width,
+            cssHeight: initialBounds.height,
+            dpr: Math.min(window.devicePixelRatio || 1, 1.5),
+            wasEmpty: false,
+        };
+
+        const resizeObserver = typeof ResizeObserver !== 'undefined'
+            ? new ResizeObserver((entries) => {
+                const entry = entries[0];
+                if (entry) {
+                    overlayState.cssWidth = entry.contentRect.width;
+                    overlayState.cssHeight = entry.contentRect.height;
+                    overlayState.dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+                }
+            })
+            : null;
+        resizeObserver?.observe(overlay);
+
         const updateStatus = (message: string): void => {
             if (!cameraReadyRef.current || !trackerReadyRef.current) {
                 setStatus(message);
@@ -117,12 +172,16 @@ export default function HandCamera() {
             }
         };
 
+        const initialProfile = getCameraProfileForFps(getTargetFps());
         const tracker = new HandTracker({
             modelAssetPath: DEFAULT_HAND_MODEL_ASSET_PATH,
             wasmRoot: DEFAULT_HAND_WASM_ROOT,
-            maxHands: 2,
+            maxHands: 1,
             delegate: 'GPU',
+            inferenceWidth: initialProfile.inferenceWidth,
+            inferenceIntervalMs: initialProfile.inferenceIntervalMs,
         });
+        trackerRef.current = tracker;
 
         const unsubscribeReady = tracker.on('ready', ({ delegate: activeDelegate }) => {
             if (disposed) {
@@ -141,7 +200,23 @@ export default function HandCamera() {
             }
 
             publishCameraFrame(frame);
-            drawHandOverlay(overlay, frame);
+
+            const primaryHand = frame.hands[0];
+            const isOpen = evaluateHandOpen(primaryHand, handOpenRef.current);
+            handOpenRef.current = isOpen;
+
+            const nextGesture: GestureVisualState = !primaryHand
+                ? 'none'
+                : isOpen
+                    ? 'open'
+                    : 'closed';
+
+            if (gestureStateRef.current !== nextGesture) {
+                gestureStateRef.current = nextGesture;
+                setGestureState(nextGesture);
+            }
+
+            drawHandOverlay(overlay, overlayState, frame, isOpen);
         });
 
         const unsubscribeError = tracker.on('error', ({ error }) => {
@@ -164,9 +239,9 @@ export default function HandCamera() {
                     audio: false,
                     video: {
                         facingMode: 'user',
-                        width: { ideal: 480 },
-                        height: { ideal: 360 },
-                        frameRate: { ideal: 30, max: 30 },
+                        width: { ideal: 360 },
+                        height: { ideal: 270 },
+                        frameRate: { ideal: 24, max: 30 },
                     },
                 });
 
@@ -192,6 +267,8 @@ export default function HandCamera() {
 
         return () => {
             disposed = true;
+            trackerRef.current = null;
+            resizeObserver?.disconnect();
             unsubscribeReady();
             unsubscribeFrame();
             unsubscribeError();
@@ -212,6 +289,11 @@ export default function HandCamera() {
             <canvas ref={overlayRef} aria-hidden="true" />
             <span className={`hand-camera__badge ${trackerReady ? 'is-active' : ''}`}>{badge}</span>
             <span className="hand-camera__privacy" aria-label="La cámara no se está grabando">NO SE ESTÁ GRABANDO</span>
+            {trackerReady && gestureState !== 'none' && (
+                <span className={`hand-camera__gesture ${gestureState === 'open' ? 'is-open' : 'is-closed'}`}>
+                    {gestureState === 'open' ? '🖐️ MANO ABIERTA' : '✊ MANO CERRADA'}
+                </span>
+            )}
             {showStatus && <span className="hand-camera__status">{status}</span>}
         </div>
     );

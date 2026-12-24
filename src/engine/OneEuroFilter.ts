@@ -53,8 +53,13 @@ export class OneEuroFilter {
 }
 
 export class OneEuroVector2Filter {
-    private readonly x = new OneEuroFilter();
-    private readonly y = new OneEuroFilter();
+    private readonly x: OneEuroFilter;
+    private readonly y: OneEuroFilter;
+
+    constructor(options: OneEuroFilterOptions = {}) {
+        this.x = new OneEuroFilter(options);
+        this.y = new OneEuroFilter(options);
+    }
 
     filter(value: { x: number; y: number }, timestampMs: number): { x: number; y: number } {
         return {

@@ -1,98 +1,200 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import {
+    useEffect,
+    useMemo,
+    useRef,
+    useState,
+    type ChangeEvent,
+    type DragEvent,
+} from 'react';
 import { Link } from 'react-router-dom';
 import FirebaseAuthButton from '../components/FirebaseAuthButton';
+import FpsSelector from '../components/FpsSelector';
 import HandCamera from '../components/HandCamera';
 import FirebaseLeaderboard from '../components/FirebaseLeaderboard';
 import FirebaseRecordPrompt from '../components/FirebaseRecordPrompt';
 import PhaserGame from '../components/PhaserGame';
-import { useAdminAuth } from '../lib/auth';
 import { getGameConfig } from '../lib/gameRegistry';
 
-const CUSTOM_PANEL_STORAGE_KEY = 'play-arcade-flappy-panel-image';
+const PANEL_CACHE_NAME = 'play-arcade-custom-image-v1';
+const PANEL_CACHE_KEY = '/__local_browser_cache__/flappy-custom-image';
+const LEGACY_STORAGE_KEY = 'play-arcade-flappy-panel-image';
 
-function readStoredPanelImage(): string | null {
+async function loadCachedImageBlob(): Promise<Blob | null> {
+    if (typeof window === 'undefined' || !('caches' in window)) {
+        return null;
+    }
+
     try {
-        return localStorage.getItem(CUSTOM_PANEL_STORAGE_KEY);
+        const cache = await window.caches.open(PANEL_CACHE_NAME);
+        const response = await cache.match(PANEL_CACHE_KEY);
+        return response ? await response.blob() : null;
     } catch {
         return null;
     }
 }
 
-async function compressImageFile(file: File, maxDimension = 960): Promise<string> {
-    const bitmap = await createImageBitmap(file);
+async function saveCachedImageBlob(file: File): Promise<'cache' | 'local' | 'none'> {
+    if (typeof window !== 'undefined' && 'caches' in window) {
+        try {
+            const cache = await window.caches.open(PANEL_CACHE_NAME);
+            const response = new Response(file, {
+                headers: {
+                    'Content-Type': file.type || 'application/octet-stream',
+                    'Cache-Control': 'max-age=31536000',
+                },
+            });
+            await cache.put(PANEL_CACHE_KEY, response);
+            return 'cache';
+        } catch {
+            // Fall through to localStorage fallback.
+        }
+    }
+
+    return new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+            try {
+                if (typeof reader.result === 'string') {
+                    localStorage.setItem(LEGACY_STORAGE_KEY, reader.result);
+                    resolve('local');
+                    return;
+                }
+            } catch {
+                // Ignore quota restrictions.
+            }
+            resolve('none');
+        };
+        reader.onerror = () => resolve('none');
+        reader.readAsDataURL(file);
+    });
+}
+
+async function deleteCachedImageBlob(): Promise<void> {
+    try {
+        localStorage.removeItem(LEGACY_STORAGE_KEY);
+    } catch {
+        // Ignore storage restrictions.
+    }
+
+    if (typeof window === 'undefined' || !('caches' in window)) {
+        return;
+    }
 
     try {
-        const scale = Math.min(1, maxDimension / Math.max(bitmap.width, bitmap.height));
-        const width = Math.max(1, Math.round(bitmap.width * scale));
-        const height = Math.max(1, Math.round(bitmap.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const context = canvas.getContext('2d');
-
-        if (!context) {
-            throw new Error('Canvas context unavailable');
-        }
-
-        context.drawImage(bitmap, 0, 0, width, height);
-        return canvas.toDataURL('image/webp', 0.84);
-    } finally {
-        bitmap.close();
+        const cache = await window.caches.open(PANEL_CACHE_NAME);
+        await cache.delete(PANEL_CACHE_KEY);
+    } catch {
+        // Ignore cache deletion errors.
     }
 }
 
 export default function FlappyGame() {
-    const { isAdmin } = useAdminAuth();
     const gameConfig = useMemo(() => getGameConfig('flappy-bird'), []);
-    const [panelImage, setPanelImage] = useState<string | null>(() => readStoredPanelImage());
-    const [objectUrl, setObjectUrl] = useState<string | null>(null);
+    const [selectedImage, setSelectedImage] = useState<string | null>(null);
+    const [isDragging, setIsDragging] = useState(false);
+    const objectUrlRef = useRef<string | null>(null);
     const imageInputRef = useRef<HTMLInputElement | null>(null);
 
+    const replaceObjectUrl = (nextUrl: string | null): void => {
+        if (objectUrlRef.current) {
+            URL.revokeObjectURL(objectUrlRef.current);
+        }
+
+        objectUrlRef.current = nextUrl && nextUrl.startsWith('blob:') ? nextUrl : null;
+        setSelectedImage(nextUrl);
+    };
+
     useEffect(() => {
-        return () => {
-            if (objectUrl) {
-                URL.revokeObjectURL(objectUrl);
+        let cancelled = false;
+
+        const restoreFromCache = async (): Promise<void> => {
+            const cachedBlob = await loadCachedImageBlob();
+
+            if (cancelled) {
+                return;
+            }
+
+            if (cachedBlob) {
+                const url = URL.createObjectURL(cachedBlob);
+                replaceObjectUrl(url);
+                return;
+            }
+
+            try {
+                const legacyDataUrl = localStorage.getItem(LEGACY_STORAGE_KEY);
+
+                if (legacyDataUrl && !cancelled) {
+                    replaceObjectUrl(legacyDataUrl);
+                }
+            } catch {
+                // Ignore storage restrictions.
             }
         };
-    }, [objectUrl]);
 
-    const handleImageChange = async (event: ChangeEvent<HTMLInputElement>): Promise<void> => {
-        const file = event.target.files?.[0];
-        event.currentTarget.value = '';
+        void restoreFromCache();
 
-        if (!file || !isAdmin) {
+        return () => {
+            cancelled = true;
+
+            if (objectUrlRef.current) {
+                URL.revokeObjectURL(objectUrlRef.current);
+                objectUrlRef.current = null;
+            }
+        };
+    }, []);
+
+    const applyImageFile = async (file: File): Promise<void> => {
+        if (!file.type.startsWith('image/')) {
             return;
         }
 
-        try {
-            const dataUrl = await compressImageFile(file);
-            setPanelImage(dataUrl);
-            setObjectUrl(null);
+        const previewUrl = URL.createObjectURL(file);
+        replaceObjectUrl(previewUrl);
+        const mode = await saveCachedImageBlob(file);
+
+        if (mode === 'cache') {
             try {
-                localStorage.setItem(CUSTOM_PANEL_STORAGE_KEY, dataUrl);
+                localStorage.removeItem(LEGACY_STORAGE_KEY);
             } catch {
-                // Keep in-memory dataUrl if localStorage quota is exceeded.
+                // Ignore storage restrictions.
             }
-        } catch {
-            const fallbackUrl = URL.createObjectURL(file);
-            setObjectUrl(fallbackUrl);
-            setPanelImage(fallbackUrl);
+        }
+    };
+
+    const handleImageChange = (event: ChangeEvent<HTMLInputElement>): void => {
+        const file = event.target.files?.[0];
+        event.currentTarget.value = '';
+
+        if (!file) {
+            return;
+        }
+
+        void applyImageFile(file);
+    };
+
+    const handleDragOver = (event: DragEvent<HTMLDivElement>): void => {
+        event.preventDefault();
+        setIsDragging(true);
+    };
+
+    const handleDragLeave = (event: DragEvent<HTMLDivElement>): void => {
+        event.preventDefault();
+        setIsDragging(false);
+    };
+
+    const handleDrop = (event: DragEvent<HTMLDivElement>): void => {
+        event.preventDefault();
+        setIsDragging(false);
+        const file = event.dataTransfer.files?.[0];
+
+        if (file) {
+            void applyImageFile(file);
         }
     };
 
     const handleClearImage = (): void => {
-        if (!isAdmin) {
-            return;
-        }
-
-        setPanelImage(null);
-        setObjectUrl(null);
-
-        try {
-            localStorage.removeItem(CUSTOM_PANEL_STORAGE_KEY);
-        } catch {
-            // Ignore storage errors.
-        }
+        replaceObjectUrl(null);
+        void deleteCachedImageBlob();
     };
 
     return (
@@ -100,7 +202,10 @@ export default function FlappyGame() {
             <header className="visual-game-navbar">
                 <div className="visual-game-navbar__inner">
                     <Link className="visual-game-logo" to="/">JUEGOS</Link>
-                    <FirebaseAuthButton variant="navbar" align="right" />
+                    <div className="visual-game-navbar__controls">
+                        <FpsSelector />
+                        <FirebaseAuthButton variant="navbar" align="right" />
+                    </div>
                 </div>
             </header>
 
@@ -117,73 +222,59 @@ export default function FlappyGame() {
                         <HandCamera />
                     </div>
 
-                    <div className={`visual-image-panel ${panelImage ? 'has-image' : 'is-guide'}`}>
-                        {panelImage ? (
-                            <img src={panelImage} alt="Panel informativo" />
-                        ) : (
-                            <div className="visual-guide">
-                                <div className="visual-guide__header">
-                                    <span className="visual-guide__eyebrow">GUÍA DE JUEGO</span>
-                                    <strong>Controles y Medallas</strong>
-                                </div>
+                    <div
+                        className={`visual-image-panel ${selectedImage ? 'has-image' : 'is-empty'} ${isDragging ? 'is-dragging' : ''}`}
+                        onDragOver={handleDragOver}
+                        onDragLeave={handleDragLeave}
+                        onDrop={handleDrop}
+                    >
+                        <input
+                            ref={imageInputRef}
+                            className="visual-image-panel__input"
+                            type="file"
+                            accept="image/*"
+                            onChange={handleImageChange}
+                        />
 
-                                <div className="visual-guide__controls">
-                                    <div className="visual-guide__card">
-                                        <span className="visual-guide__icon" aria-hidden="true">🖐️</span>
-                                        <div>
-                                            <strong>Mano abierta</strong>
-                                            <small>Vuelo continuo hacia arriba</small>
-                                        </div>
-                                    </div>
-                                    <div className="visual-guide__card">
-                                        <span className="visual-guide__icon" aria-hidden="true">✊</span>
-                                        <div>
-                                            <strong>Mano cerrada</strong>
-                                            <small>Descenso controlado</small>
-                                        </div>
-                                    </div>
-                                    <div className="visual-guide__card">
-                                        <span className="visual-guide__icon" aria-hidden="true">⌨️</span>
-                                        <div>
-                                            <strong>Espacio o Clic</strong>
-                                            <small>Control alternativo · 3 vidas</small>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <div className="visual-guide__medals" aria-label="Medallas por puntaje">
-                                    <span>🥉 10+</span>
-                                    <span>🥈 20+</span>
-                                    <span>🥇 30+</span>
-                                    <span>💎 40+</span>
-                                </div>
-                            </div>
-                        )}
-
-                        {isAdmin && (
+                        {selectedImage ? (
                             <>
-                                <input
-                                    ref={imageInputRef}
-                                    className="visual-image-panel__input"
-                                    type="file"
-                                    accept="image/*"
-                                    onChange={(event) => void handleImageChange(event)}
-                                />
-                                <div className="visual-image-panel__admin-actions">
+                                <img src={selectedImage} alt="Imagen personalizada" />
+                                <div className="visual-image-panel__actions">
                                     <button type="button" onClick={() => imageInputRef.current?.click()}>
-                                        🖼️ {panelImage ? 'Cambiar flyer' : 'Subir flyer'}
+                                        📁 Cambiar
                                     </button>
-                                    {panelImage && (
-                                        <button
-                                            type="button"
-                                            className="visual-image-panel__clear"
-                                            onClick={handleClearImage}
-                                        >
-                                            ✕ Guía
-                                        </button>
-                                    )}
+                                    <button
+                                        type="button"
+                                        className="visual-image-panel__clear"
+                                        onClick={handleClearImage}
+                                        aria-label="Quitar imagen personalizada"
+                                    >
+                                        ✕ Quitar
+                                    </button>
                                 </div>
                             </>
+                        ) : (
+                            <div
+                                className="visual-image-panel__dropzone"
+                                role="button"
+                                tabIndex={0}
+                                onClick={() => imageInputRef.current?.click()}
+                                onKeyDown={(event) => {
+                                    if (event.key === 'Enter' || event.key === ' ') {
+                                        event.preventDefault();
+                                        imageInputRef.current?.click();
+                                    }
+                                }}
+                            >
+                                <span className="visual-image-panel__placeholder">Imagen personalizada</span>
+                                <span className="visual-image-panel__icon" aria-hidden="true">🖼️</span>
+                                <span className="visual-image-panel__empty">
+                                    Arrastra o selecciona una imagen
+                                    <br />
+                                    <small>Se guarda solo en la caché de este navegador</small>
+                                </span>
+                                <span className="visual-image-panel__cta">📁 Seleccionar imagen</span>
+                            </div>
                         )}
                     </div>
                 </aside>

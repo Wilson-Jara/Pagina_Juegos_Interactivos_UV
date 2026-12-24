@@ -1,3 +1,4 @@
+import { OneEuroVector2Filter } from './OneEuroFilter';
 import type { CameraFrame, HandLandmark, TrackedHand } from './types';
 
 type InitMessage = {
@@ -21,7 +22,7 @@ export type HandWorkerMessage = InitMessage | FrameMessage;
 
 type ReadyResponse = { type: 'ready'; delegate: 'GPU' | 'CPU' };
 type FrameResponse = { type: 'frame'; frame: CameraFrame };
-type ErrorResponse = { type: 'error'; message: string };
+type ErrorResponse = { type: 'error'; message: string; fatal: boolean };
 export type HandWorkerResponse = ReadyResponse | FrameResponse | ErrorResponse;
 
 type RawLandmark = { x: number; y: number; z?: number };
@@ -31,13 +32,30 @@ type WorkerScope = {
     postMessage(message: HandWorkerResponse): void;
 };
 
+const LANDMARK_COUNT = 21;
+const FILTER_RESET_GAP_MS = 280;
+
 const scope = globalThis as unknown as WorkerScope;
+const landmarkFilters = Array.from(
+    { length: LANDMARK_COUNT },
+    () => new OneEuroVector2Filter({ minCutoff: 1.8, beta: 1.8 }),
+);
+
+let lastVideoTimestamp = 0;
+let lastHandSeenTimestamp = Number.NEGATIVE_INFINITY;
+
 let landmarker: {
     detectForVideo: (image: ImageBitmap, timestamp: number) => {
         landmarks: Array<RawLandmark[]>;
         handednesses: Array<Array<{ score?: number; categoryName?: string }>>;
     };
 } | null = null;
+
+function resetLandmarkFilters(): void {
+    for (const filter of landmarkFilters) {
+        filter.reset();
+    }
+}
 
 function handProximity(landmarks: readonly RawLandmark[]): number {
     let minX = 1;
@@ -61,8 +79,8 @@ function handProximity(landmarks: readonly RawLandmark[]): number {
 }
 
 scope.onmessage = async (event) => {
-    try {
-        if (event.data.type === 'init') {
+    if (event.data.type === 'init') {
+        try {
             const { FilesetResolver, HandLandmarker } = await import(/* @vite-ignore */ event.data.bundleUrl);
             const vision = await FilesetResolver.forVisionTasks(event.data.wasmRoot, true);
 
@@ -70,9 +88,9 @@ scope.onmessage = async (event) => {
                 baseOptions: { modelAssetPath: event.data.modelAssetPath, delegate: event.data.delegate },
                 numHands: event.data.maxHands,
                 runningMode: 'VIDEO' as const,
-                minHandDetectionConfidence: 0.5,
-                minTrackingConfidence: 0.5,
-                minHandPresenceConfidence: 0.5,
+                minHandDetectionConfidence: 0.45,
+                minTrackingConfidence: 0.45,
+                minHandPresenceConfidence: 0.45,
             };
 
             let activeDelegate = event.data.delegate;
@@ -85,45 +103,101 @@ scope.onmessage = async (event) => {
                     ...options,
                     baseOptions: {
                         ...options.baseOptions,
-                        delegate: event.data.delegate === 'GPU' ? 'CPU' : 'GPU',
+                        delegate: activeDelegate,
                     },
                 });
             }
 
+            lastVideoTimestamp = 0;
+            lastHandSeenTimestamp = Number.NEGATIVE_INFINITY;
+            resetLandmarkFilters();
             scope.postMessage({ type: 'ready', delegate: activeDelegate });
+        } catch (error) {
+            scope.postMessage({
+                type: 'error',
+                message: error instanceof Error ? error.message : String(error),
+                fatal: true,
+            });
+        }
+        return;
+    }
+
+    const { bitmap, width, height, timestamp } = event.data;
+
+    if (!landmarker) {
+        bitmap.close();
+        return;
+    }
+
+    // MediaPipe VIDEO mode strictly requires monotonically increasing timestamps.
+    const safeTimestamp = Math.max(lastVideoTimestamp + 1, Math.round(timestamp));
+    lastVideoTimestamp = safeTimestamp;
+
+    try {
+        const result = landmarker.detectForVideo(bitmap, safeTimestamp);
+        bitmap.close();
+
+        const rawEntries = result.landmarks.map((landmarks, index) => ({
+            landmarks,
+            category: result.handednesses[index]?.[0],
+        }));
+
+        if (rawEntries.length > 1) {
+            rawEntries.sort((first, second) => handProximity(second.landmarks) - handProximity(first.landmarks));
+        }
+
+        if (rawEntries.length === 0) {
+            if (safeTimestamp - lastHandSeenTimestamp > FILTER_RESET_GAP_MS) {
+                resetLandmarkFilters();
+            }
+
+            scope.postMessage({
+                type: 'frame',
+                frame: { timestamp: safeTimestamp, width, height, hands: [] },
+            });
             return;
         }
 
-        if (!landmarker) {
-            event.data.bitmap.close();
-            return;
+        if (safeTimestamp - lastHandSeenTimestamp > FILTER_RESET_GAP_MS) {
+            resetLandmarkFilters();
         }
+        lastHandSeenTimestamp = safeTimestamp;
 
-        const result = landmarker.detectForVideo(event.data.bitmap, event.data.timestamp);
-        event.data.bitmap.close();
+        const hands: TrackedHand[] = rawEntries.map((entry, handIndex) => {
+            const normalizedLandmarks: HandLandmark[] = entry.landmarks.map((landmark, lmIndex) => {
+                if (handIndex === 0 && lmIndex < LANDMARK_COUNT) {
+                    const smoothed = landmarkFilters[lmIndex].filter(landmark, safeTimestamp);
+                    return {
+                        x: smoothed.x,
+                        y: smoothed.y,
+                        z: landmark.z,
+                    };
+                }
 
-        const hands: TrackedHand[] = result.landmarks.map((landmarks, index) => {
-            const normalizedLandmarks: HandLandmark[] = landmarks.map((landmark) => ({
-                x: landmark.x,
-                y: landmark.y,
-                z: landmark.z,
-            }));
-            const category = result.handednesses[index]?.[0];
+                return {
+                    x: landmark.x,
+                    y: landmark.y,
+                    z: landmark.z,
+                };
+            });
 
             return {
                 landmarks: normalizedLandmarks,
-                confidence: category?.score ?? 0,
-                handedness: category?.categoryName,
+                confidence: entry.category?.score ?? 0,
+                handedness: entry.category?.categoryName,
             };
         });
 
-        hands.sort((first, second) => handProximity(second.landmarks) - handProximity(first.landmarks));
-
         scope.postMessage({
             type: 'frame',
-            frame: { timestamp: event.data.timestamp, width: event.data.width, height: event.data.height, hands },
+            frame: { timestamp: safeTimestamp, width, height, hands },
         });
-    } catch (error) {
-        scope.postMessage({ type: 'error', message: error instanceof Error ? error.message : String(error) });
+    } catch {
+        bitmap.close();
+        // Recover cleanly from transient frame errors without killing the detector.
+        scope.postMessage({
+            type: 'frame',
+            frame: { timestamp: safeTimestamp, width, height, hands: [] },
+        });
     }
 };

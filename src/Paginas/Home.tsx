@@ -66,7 +66,8 @@ export default function Home() {
     const [time, setTime] = useState('');
     useEffect(() => {
         const tick = () => {
-            setTime(new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }));
+            const next = new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+            setTime((prev) => (prev === next ? prev : next));
         };
         tick();
         const id = setInterval(tick, 1000);
@@ -80,14 +81,7 @@ export default function Home() {
 
     return (
         <div className="console-home">
-            <div className="console-backdrop" aria-hidden="true">
-                <div className="backdrop-rays" />
-                <div className="backdrop-haze" />
-                <div className="backdrop-mountain backdrop-mountain--left" />
-                <div className="backdrop-mountain backdrop-mountain--right" />
-                <div className="backdrop-hero" />
-                <div className="backdrop-ground" />
-            </div>
+            <div className="console-backdrop" aria-hidden="true" />
 
             <div className="console-layer">
                 <header className="console-topbar">
