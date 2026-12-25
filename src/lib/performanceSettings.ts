@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import type * as Phaser from 'phaser';
 
 export type TargetFps = 30 | 45 | 60;
 
@@ -98,28 +97,4 @@ export function getCameraProfileForFps(fps: TargetFps): { inferenceWidth: number
     }
 
     return { inferenceWidth: 256, inferenceIntervalMs: 30 };
-}
-
-type MutableTimeStep = Phaser.Core.TimeStep & {
-    targetFps?: number;
-    fpsLimit?: number;
-    hasFpsLimit?: boolean;
-    _limitRate?: number;
-};
-
-/**
- * Updates Phaser's TimeStep FPS cap dynamically without recreating the game
- * or interrupting an active run.
- */
-export function applyPhaserFpsLimit(game: Phaser.Game, fps: TargetFps): void {
-    const loop = game.loop as MutableTimeStep | undefined;
-
-    if (!loop) {
-        return;
-    }
-
-    loop.targetFps = fps;
-    loop.fpsLimit = fps;
-    loop.hasFpsLimit = true;
-    loop._limitRate = 1000 / fps;
 }

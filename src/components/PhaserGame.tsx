@@ -1,10 +1,10 @@
 import { useEffect, useRef } from 'react';
 import * as Phaser from 'phaser';
 import {
-    applyPhaserFpsLimit,
     getTargetFps,
     reportMeasuredFps,
     useTargetFps,
+    type TargetFps,
 } from '../lib/performanceSettings';
 
 type PhaserGameProps = {
@@ -13,13 +13,11 @@ type PhaserGameProps = {
 
 export default function PhaserGame({ config }: PhaserGameProps) {
     const hostRef = useRef<HTMLDivElement | null>(null);
-    const gameRef = useRef<Phaser.Game | null>(null);
+    const targetFpsRef = useRef<TargetFps>(getTargetFps());
     const [targetFps] = useTargetFps();
 
     useEffect(() => {
-        if (gameRef.current) {
-            applyPhaserFpsLimit(gameRef.current, targetFps);
-        }
+        targetFpsRef.current = targetFps;
     }, [targetFps]);
 
     useEffect(() => {
@@ -29,19 +27,12 @@ export default function PhaserGame({ config }: PhaserGameProps) {
             return;
         }
 
-        const initialFps = getTargetFps();
-        const fpsConfig: Phaser.Types.Core.FPSConfig & { limit?: number } = {
-            ...config.fps,
-            target: initialFps,
-            limit: initialFps,
-            min: 20,
-            smoothStep: true,
-        };
+        let disposed = false;
+        let rafId = 0;
 
         const game = new Phaser.Game({
             ...config,
             parent: host,
-            fps: fpsConfig,
             scale: {
                 ...config.scale,
                 parent: host,
@@ -53,20 +44,81 @@ export default function PhaserGame({ config }: PhaserGameProps) {
             },
         });
 
-        gameRef.current = game;
-        applyPhaserFpsLimit(game, initialFps);
-
-        const meterInterval = window.setInterval(() => {
-            const actual = game.loop?.actualFps;
-            if (typeof actual === 'number' && Number.isFinite(actual)) {
-                reportMeasuredFps(actual);
+        const startCustomPacer = (): void => {
+            if (disposed) {
+                return;
             }
-        }, 500);
+
+            // Stop Phaser's uncapped rAF loop and drive game.step() at the exact chosen FPS.
+            game.loop.stop();
+
+            let lastStepTime = performance.now();
+            let lastTarget = targetFpsRef.current;
+            let frameCount = 0;
+            let meterStart = lastStepTime;
+
+            const tick = (now: number): void => {
+                if (disposed) {
+                    return;
+                }
+
+                rafId = window.requestAnimationFrame(tick);
+
+                const target = targetFpsRef.current;
+
+                if (target !== lastTarget) {
+                    lastTarget = target;
+                    frameCount = 0;
+                    meterStart = now;
+                }
+
+                const minInterval = 1000 / target;
+                const elapsed = now - lastStepTime;
+
+                // Small 1.5ms tolerance prevents 60Hz displays from skipping frames at ~16.5ms.
+                if (elapsed < minInterval - 1.5) {
+                    return;
+                }
+
+                const clampedDelta = Math.min(Math.max(elapsed, 1), 100);
+                lastStepTime = elapsed > minInterval * 2
+                    ? now
+                    : now - Math.max(0, Math.min(elapsed - minInterval, minInterval * 0.5));
+
+                game.loop.now = now;
+                game.loop.delta = clampedDelta;
+                game.loop.frame += 1;
+                game.step(now, clampedDelta);
+
+                frameCount += 1;
+                const meterElapsed = now - meterStart;
+
+                if (meterElapsed >= 500) {
+                    reportMeasuredFps((frameCount * 1000) / meterElapsed);
+                    frameCount = 0;
+                    meterStart = now;
+                }
+            };
+
+            rafId = window.requestAnimationFrame(tick);
+        };
+
+        const schedulePacerStart = (): void => {
+            rafId = window.requestAnimationFrame(startCustomPacer);
+        };
+
+        if (game.isRunning) {
+            schedulePacerStart();
+        } else {
+            game.events.once(Phaser.Core.Events.READY, schedulePacerStart);
+        }
 
         return () => {
-            window.clearInterval(meterInterval);
+            disposed = true;
+            if (rafId !== 0) {
+                window.cancelAnimationFrame(rafId);
+            }
             reportMeasuredFps(0);
-            gameRef.current = null;
             game.destroy(true);
         };
     }, [config]);
