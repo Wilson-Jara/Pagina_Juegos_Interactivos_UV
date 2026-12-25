@@ -285,9 +285,13 @@ export default function HandCamera() {
     const showStatus = status.length > 0 && !(cameraReady && trackerReady);
 
     return (
-        <div className="hand-camera" aria-label="Cámara y detector de manos">
+        <div
+            className={`hand-camera ${gestureState === 'open' ? 'is-open' : gestureState === 'closed' ? 'is-closed' : ''}`}
+            aria-label="Cámara y detector de manos"
+        >
             <video ref={videoRef} autoPlay muted playsInline />
             <canvas ref={overlayRef} aria-hidden="true" />
+            <span className="hand-camera__corners" aria-hidden="true" />
             <span className={`hand-camera__badge ${trackerReady ? 'is-active' : ''}`}>
                 <i className="hand-camera__dot" aria-hidden="true" />
                 {badge}

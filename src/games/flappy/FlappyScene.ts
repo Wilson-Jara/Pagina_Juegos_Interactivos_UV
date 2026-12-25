@@ -45,6 +45,17 @@ interface PipePair {
     active: boolean;
 }
 
+interface Spark {
+    dot: Phaser.GameObjects.Arc;
+    vx: number;
+    vy: number;
+    life: number;
+    maxLife: number;
+    active: boolean;
+}
+
+const SPARK_POOL_SIZE = 24;
+
 class Sfx {
     private ctx: AudioContext | null = null;
 
@@ -131,11 +142,14 @@ export class FlappyScene extends AbstractPhaserScene {
     private readonly sfx = new Sfx();
 
     private sky!: Phaser.GameObjects.Image;
-    private farSkyline!: Phaser.GameObjects.Image;
-    private nearSkyline!: Phaser.GameObjects.Image;
+    private farSkyline!: Phaser.GameObjects.TileSprite;
+    private nearSkyline!: Phaser.GameObjects.TileSprite;
     private ground!: Phaser.GameObjects.TileSprite;
     private bird!: Phaser.GameObjects.Sprite;
     private pipes: PipePair[] = [];
+    private sparks: Spark[] = [];
+    private scorePopText!: Phaser.GameObjects.Text;
+    private scorePopTween: Phaser.Tweens.Tween | null = null;
 
     private scoreText!: Phaser.GameObjects.Text;
     private lifeDots: Phaser.GameObjects.Arc[] = [];
@@ -192,6 +206,7 @@ export class FlappyScene extends AbstractPhaserScene {
     protected updateScene(time: number, delta: number): void {
         const dt = delta / 1000;
         this.updateHandInput(time);
+        this.updateSparks(dt);
 
         if (this.phase === 'ready') {
             this.scrollWorld(dt);
@@ -225,6 +240,7 @@ export class FlappyScene extends AbstractPhaserScene {
         this.lastHandFlapAt = now;
         this.birdVy = FLAP_VELOCITY * this.u;
         this.bird.rotation = -0.42;
+        this.emitSparks(this.bird.x - 16 * this.u, this.bird.y + 6 * this.u, 4, 0xfff178, 0x7bd4ff, 110);
         this.sfx.flap();
     }
 
@@ -437,6 +453,8 @@ export class FlappyScene extends AbstractPhaserScene {
                 this.scoreText.setText(String(this.score));
                 this.updateDifficulty();
                 this.punchScore();
+                this.showScorePop(bx, by - 36 * this.u);
+                this.emitSparks(bx + 10 * this.u, by, 6, 0xb8f14b, 0x7bd4ff, 165);
                 this.sfx.score();
             }
 
@@ -483,6 +501,7 @@ export class FlappyScene extends AbstractPhaserScene {
         this.updateLivesUi();
         this.bird.anims.stop();
         this.bird.setTexture('fb-bird-1');
+        this.emitSparks(this.bird.x, this.bird.y, 10, 0xff6b6b, 0xffd232, 220);
         this.sfx.hit();
         this.cameras.main.flash(110, 255, 255, 255);
         this.cameras.main.shake(230, 5 * this.u);
@@ -684,7 +703,82 @@ export class FlappyScene extends AbstractPhaserScene {
     }
 
     private scrollWorld(dt: number): void {
+        this.farSkyline.tilePositionX += this.pipeSpeed * 0.16 * dt;
+        this.nearSkyline.tilePositionX += this.pipeSpeed * 0.38 * dt;
         this.ground.tilePositionX += this.pipeSpeed * dt;
+    }
+
+    private emitSparks(x: number, y: number, count: number, primaryColor: number, secondaryColor: number, speed: number): void {
+        let spawned = 0;
+
+        for (const spark of this.sparks) {
+            if (spark.active) {
+                continue;
+            }
+
+            const angle = Math.PI * 0.65 + (Math.random() - 0.5) * Math.PI * 1.4;
+            const magnitude = (0.45 + Math.random() * 0.65) * speed * this.u;
+            spark.active = true;
+            spark.vx = Math.cos(angle) * magnitude;
+            spark.vy = Math.sin(angle) * magnitude - 24 * this.u;
+            spark.maxLife = 0.24 + Math.random() * 0.2;
+            spark.life = spark.maxLife;
+            spark.dot
+                .setPosition(x, y)
+                .setFillStyle(spawned % 2 === 0 ? primaryColor : secondaryColor, 1)
+                .setScale(this.u * (0.7 + Math.random() * 0.6))
+                .setAlpha(0.95)
+                .setVisible(true);
+
+            spawned += 1;
+            if (spawned >= count) {
+                break;
+            }
+        }
+    }
+
+    private updateSparks(dt: number): void {
+        for (const spark of this.sparks) {
+            if (!spark.active) {
+                continue;
+            }
+
+            spark.life -= dt;
+            if (spark.life <= 0) {
+                spark.active = false;
+                spark.dot.setVisible(false);
+                continue;
+            }
+
+            spark.vy += 320 * this.u * dt;
+            spark.dot.x += spark.vx * dt;
+            spark.dot.y += spark.vy * dt;
+            const ratio = spark.life / spark.maxLife;
+            spark.dot.setAlpha(ratio * 0.95);
+            spark.dot.setScale(this.u * (0.35 + ratio * 0.75));
+        }
+    }
+
+    private showScorePop(x: number, y: number): void {
+        this.scorePopTween?.stop();
+        this.scorePopText
+            .setPosition(x, y)
+            .setAlpha(1)
+            .setScale(this.u * 0.85)
+            .setVisible(true);
+
+        this.scorePopTween = this.tweens.add({
+            targets: this.scorePopText,
+            y: y - 42 * this.u,
+            alpha: { from: 1, to: 0 },
+            scaleX: { from: this.u * 1.15, to: this.u * 0.9 },
+            scaleY: { from: this.u * 1.15, to: this.u * 0.9 },
+            duration: 460,
+            ease: 'Quad.easeOut',
+            onComplete: () => {
+                this.scorePopText?.setVisible(false);
+            },
+        });
     }
 
     private spawnPipe(x: number): void {
@@ -791,16 +885,28 @@ export class FlappyScene extends AbstractPhaserScene {
             );
         }
 
-        this.farSkyline = this.add.image(0, this.groundY - 184 * this.u, 'fb-city-far')
+        this.farSkyline = this.add.tileSprite(0, this.groundY - 184 * this.u, worldTiles + 640, 190, 'fb-city-far')
             .setOrigin(0)
-            .setDisplaySize(this.w, 190 * this.u)
-            .setAlpha(0.88)
+            .setScale(this.u)
+            .setAlpha(0.86)
             .setDepth(2);
-        this.nearSkyline = this.add.image(0, this.groundY - 142 * this.u, 'fb-city-near')
+        this.nearSkyline = this.add.tileSprite(0, this.groundY - 142 * this.u, worldTiles + 640, 150, 'fb-city-near')
             .setOrigin(0)
-            .setDisplaySize(this.w, 150 * this.u)
-            .setAlpha(0.96)
+            .setScale(this.u)
+            .setAlpha(0.95)
             .setDepth(3);
+
+        this.sparks = [];
+        for (let i = 0; i < SPARK_POOL_SIZE; i += 1) {
+            this.sparks.push({
+                dot: this.add.circle(0, 0, 4.2, 0xfff178).setDepth(7).setVisible(false),
+                vx: 0,
+                vy: 0,
+                life: 0,
+                maxLife: 0.3,
+                active: false,
+            });
+        }
 
         this.pipes = [];
 
@@ -842,22 +948,36 @@ export class FlappyScene extends AbstractPhaserScene {
 
         this.readyTitle = this.add.text(this.w / 2, this.h * 0.2, 'FLAPPY', {
             ...uiFont,
-            fontSize: '42px',
+            fontSize: '46px',
             fontStyle: 'bold',
-            color: '#f8f34d',
+            color: '#ffe04d',
+            stroke: '#07131f',
+            strokeThickness: 6,
         }).setOrigin(0.5).setScale(this.u).setDepth(9);
 
         this.readyHint = this.add.text(this.w / 2, this.h * 0.285, 'Control por gestos', {
             ...uiFont,
             fontSize: '17px',
-            color: '#f4f2f8',
+            color: '#f4f8fc',
         }).setOrigin(0.5).setScale(this.u).setDepth(9);
 
         this.readyShortcut = this.add.text(this.w / 2, this.h * 0.575, 'Abre la mano para jugar', {
             ...uiFont,
-            fontSize: '17px',
-            color: '#9a84ff',
+            fontSize: '18px',
+            fontStyle: 'bold',
+            color: '#7bd4ff',
+            stroke: '#07131f',
+            strokeThickness: 4,
         }).setOrigin(0.5).setScale(this.u).setDepth(9);
+
+        this.scorePopText = this.add.text(0, 0, '+1', {
+            ...uiFont,
+            fontSize: '28px',
+            fontStyle: 'bold',
+            color: '#b8f14b',
+            stroke: '#07131f',
+            strokeThickness: 5,
+        }).setOrigin(0.5).setScale(this.u).setDepth(9).setVisible(false);
 
         this.readyLives = this.add.text(this.w / 2, this.h * 0.635, '(o presiona ESPACIO)\n\n3 vidas', {
             ...uiFont,
@@ -928,6 +1048,8 @@ export class FlappyScene extends AbstractPhaserScene {
     private destroyWorld(): void {
         this.hintTween?.stop();
         this.hintTween = null;
+        this.scorePopTween?.stop();
+        this.scorePopTween = null;
 
         this.sky?.destroy();
         this.farSkyline?.destroy();
@@ -935,6 +1057,7 @@ export class FlappyScene extends AbstractPhaserScene {
         this.ground?.destroy();
         this.bird?.destroy();
         this.scoreText?.destroy();
+        this.scorePopText?.destroy();
         this.readyTitle?.destroy();
         this.readyHint?.destroy();
         this.readyShortcut?.destroy();
@@ -948,6 +1071,11 @@ export class FlappyScene extends AbstractPhaserScene {
         this.overHint?.destroy();
         this.retryNote?.destroy();
         this.medal?.destroy();
+
+        for (const spark of this.sparks) {
+            spark.dot.destroy();
+        }
+        this.sparks = [];
 
         for (const pipe of this.pipes) {
             pipe.topBody.destroy();

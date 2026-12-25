@@ -25,6 +25,7 @@ function GameArtwork({ game, compact = false }: { game: Game; compact?: boolean 
             <span className="game-art__lives"><i /><i /><i /></span>
             <span className="game-art__score">0</span>
             <span className="game-art__bird"><i /></span>
+            {!compact && <span className="game-art__badge">{game.badge}</span>}
             <span className="game-art__frame" />
         </div>
     );
@@ -82,7 +83,10 @@ export default function Home() {
                                         <strong>{selectedGame.title}</strong>
                                         <span>{selectedGame.subtitle}</span>
                                     </div>
-                                    <span className="selected-game__play"><IconPlay size={13} /></span>
+                                    <span className="selected-game__play">
+                                        <span>JUGAR</span>
+                                        <IconPlay size={12} />
+                                    </span>
                                 </div>
                             </Link>
                         ) : (

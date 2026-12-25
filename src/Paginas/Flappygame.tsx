@@ -206,6 +206,10 @@ export default function FlappyGame() {
                         <IconArrowLeft size={17} />
                         <span>JUEGOS</span>
                     </Link>
+                    <div className="visual-game-navbar__title" aria-hidden="true">
+                        <i className="visual-game-navbar__pulse" />
+                        <span>FLAPPY BIRD</span>
+                    </div>
                     <div className="visual-game-navbar__controls">
                         <FpsSelector />
                         <FirebaseAuthButton variant="navbar" align="right" />

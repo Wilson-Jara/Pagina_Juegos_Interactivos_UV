@@ -100,8 +100,14 @@ export default function FirebaseLeaderboard() {
     return (
         <aside className="visual-leaderboard" aria-label="Tabla de mejores puntuaciones">
             <header className="visual-leaderboard__title">
-                <IconTrophy size={19} className="visual-leaderboard__trophy" />
-                <h2>Top 15</h2>
+                <span className="visual-leaderboard__title-left">
+                    <IconTrophy size={19} className="visual-leaderboard__trophy" />
+                    <h2>Top 15</h2>
+                </span>
+                <span className="visual-leaderboard__live">
+                    <i aria-hidden="true" />
+                    EN VIVO
+                </span>
             </header>
             <div className={`visual-leaderboard__head ${isAdmin ? 'is-admin' : ''}`}>
                 <span>#</span>
