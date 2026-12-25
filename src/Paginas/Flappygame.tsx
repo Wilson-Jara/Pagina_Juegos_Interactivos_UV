@@ -13,6 +13,7 @@ import HandCamera from '../components/HandCamera';
 import FirebaseLeaderboard from '../components/FirebaseLeaderboard';
 import FirebaseRecordPrompt from '../components/FirebaseRecordPrompt';
 import PhaserGame from '../components/PhaserGame';
+import { IconArrowLeft, IconClose, IconImage, IconUpload } from '../components/UiIcons';
 import { getGameConfig } from '../lib/gameRegistry';
 
 const PANEL_CACHE_NAME = 'play-arcade-custom-image-v1';
@@ -201,7 +202,10 @@ export default function FlappyGame() {
         <div className="visual-game-shell">
             <header className="visual-game-navbar">
                 <div className="visual-game-navbar__inner">
-                    <Link className="visual-game-logo" to="/">JUEGOS</Link>
+                    <Link className="visual-game-logo" to="/">
+                        <IconArrowLeft size={17} />
+                        <span>JUEGOS</span>
+                    </Link>
                     <div className="visual-game-navbar__controls">
                         <FpsSelector />
                         <FirebaseAuthButton variant="navbar" align="right" />
@@ -241,7 +245,8 @@ export default function FlappyGame() {
                                 <img src={selectedImage} alt="Imagen personalizada" />
                                 <div className="visual-image-panel__actions">
                                     <button type="button" onClick={() => imageInputRef.current?.click()}>
-                                        📁 Cambiar
+                                        <IconUpload size={13} />
+                                        <span>Cambiar</span>
                                     </button>
                                     <button
                                         type="button"
@@ -249,7 +254,8 @@ export default function FlappyGame() {
                                         onClick={handleClearImage}
                                         aria-label="Quitar imagen personalizada"
                                     >
-                                        ✕ Quitar
+                                        <IconClose size={13} />
+                                        <span>Quitar</span>
                                     </button>
                                 </div>
                             </>
@@ -267,13 +273,18 @@ export default function FlappyGame() {
                                 }}
                             >
                                 <span className="visual-image-panel__placeholder">Imagen personalizada</span>
-                                <span className="visual-image-panel__icon" aria-hidden="true">🖼️</span>
+                                <span className="visual-image-panel__icon" aria-hidden="true">
+                                    <IconImage size={26} />
+                                </span>
                                 <span className="visual-image-panel__empty">
                                     Arrastra o selecciona una imagen
                                     <br />
                                     <small>Se guarda solo en la caché de este navegador</small>
                                 </span>
-                                <span className="visual-image-panel__cta">📁 Seleccionar imagen</span>
+                                <span className="visual-image-panel__cta">
+                                    <IconUpload size={13} />
+                                    <span>Seleccionar imagen</span>
+                                </span>
                             </div>
                         )}
                     </div>

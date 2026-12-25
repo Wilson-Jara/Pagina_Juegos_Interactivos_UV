@@ -1,41 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import FirebaseAuthButton from '../components/FirebaseAuthButton';
+import { IconPlay, IconPlus, IconSearch } from '../components/UiIcons';
 import { gameCatalog, type GameDefinition } from '../data/games';
-
-type IconName =
-    | 'play'
-    | 'plus'
-    | 'search';
 
 type Game = GameDefinition;
 
 const games = gameCatalog;
-
-function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
-    const props = {
-        width: size,
-        height: size,
-        viewBox: '0 0 24 24',
-        fill: 'none',
-        stroke: 'currentColor',
-        strokeWidth: 1.7,
-        strokeLinecap: 'round' as const,
-        strokeLinejoin: 'round' as const,
-        'aria-hidden': true,
-    };
-
-    switch (name) {
-        case 'play':
-            return <svg {...props}><path d="m9 6 9 6-9 6V6Z" fill="currentColor" stroke="none" /></svg>;
-        case 'plus':
-            return <svg {...props}><path d="M12 5v14M5 12h14" /></svg>;
-        case 'search':
-            return <svg {...props}><circle cx="10.7" cy="10.7" r="6.2" /><path d="m15.5 15.5 4.4 4.4" /></svg>;
-        default:
-            return null;
-    }
-}
 
 function GameArtwork({ game, compact = false }: { game: Game; compact?: boolean }) {
     return (
@@ -88,13 +59,14 @@ export default function Home() {
                     <div className="player-profile">
                         <FirebaseAuthButton variant="console" align="left" />
                     </div>
-                    <div className="system-status">
+                    <div className="system-status" aria-label="Hora actual">
+                        <i className="system-status__dot" aria-hidden="true" />
                         <span>{time}</span>
                     </div>
                     <div className={`console-search ${searchOpen ? 'is-open' : ''}`}>
-                        {searchOpen && <input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') { setQuery(''); setSearchOpen(false); } }} placeholder="Buscar" aria-label="Buscar juegos" />}
+                        {searchOpen && <input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') { setQuery(''); setSearchOpen(false); } }} placeholder="Buscar juego..." aria-label="Buscar juegos" />}
                         <button type="button" onClick={() => setSearchOpen((open) => !open)} aria-label={searchOpen ? 'Cerrar búsqueda' : 'Buscar juegos'}>
-                            <Icon name="search" size={18} />
+                            <IconSearch size={16} />
                             {!searchOpen && <span>Buscar</span>}
                         </button>
                     </div>
@@ -107,15 +79,15 @@ export default function Home() {
                                 <GameArtwork game={selectedGame} />
                                 <div className="selected-game__footer">
                                     <div>
-                                        <span>SELECCIONADO</span>
                                         <strong>{selectedGame.title}</strong>
+                                        <span>{selectedGame.subtitle}</span>
                                     </div>
-                                    <span className="selected-game__play"><Icon name="play" size={12} /></span>
+                                    <span className="selected-game__play"><IconPlay size={13} /></span>
                                 </div>
                             </Link>
                         ) : (
                             <div className="selected-game selected-game--empty">
-                                <Icon name="plus" size={28} />
+                                <IconPlus size={28} />
                                 <span>Añade un juego para comenzar</span>
                             </div>
                         )}
@@ -129,7 +101,7 @@ export default function Home() {
                             ))}
                             {Array.from({ length: emptySlots }).map((_, index) => (
                                 <div className="rail-placeholder" key={`placeholder-${index}`}>
-                                    <span><Icon name="plus" size={15} /></span>
+                                    <span><IconPlus size={15} /></span>
                                     <small>Próximo</small>
                                 </div>
                             ))}

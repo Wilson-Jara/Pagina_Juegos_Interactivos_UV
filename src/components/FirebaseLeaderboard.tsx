@@ -11,6 +11,7 @@ import {
     useLeaderboardScores,
     type ScoreRow,
 } from '../lib/leaderboard';
+import { IconBan, IconShield, IconTrash, IconTrophy } from './UiIcons';
 
 export default function FirebaseLeaderboard() {
     const { isAdmin } = useAdminAuth();
@@ -98,12 +99,15 @@ export default function FirebaseLeaderboard() {
 
     return (
         <aside className="visual-leaderboard" aria-label="Tabla de mejores puntuaciones">
-            <h2>🏆 Top 15</h2>
+            <header className="visual-leaderboard__title">
+                <IconTrophy size={19} className="visual-leaderboard__trophy" />
+                <h2>Top 15</h2>
+            </header>
             <div className={`visual-leaderboard__head ${isAdmin ? 'is-admin' : ''}`}>
-                <span />
-                <span>Nombre</span>
-                <span>Score</span>
-                {isAdmin && <span>Mod</span>}
+                <span>#</span>
+                <span>Jugador</span>
+                <span className="visual-leaderboard__head-score">Score</span>
+                {isAdmin && <span className="visual-leaderboard__head-mod">Mod</span>}
             </div>
 
             <ol className="visual-score-list">
@@ -112,9 +116,9 @@ export default function FirebaseLeaderboard() {
                 ) : scores.length === 0 ? (
                     <li className="visual-score-empty">Sin récords todavía</li>
                 ) : scores.map((score, index) => (
-                    <li key={score.id} className={isAdmin ? 'is-admin' : ''}>
-                        <span className="visual-score-list__rank">
-                            {index < 3 ? ['🥇', '🥈', '🥉'][index] : `${index + 1}.`}
+                    <li key={score.id} className={`${isAdmin ? 'is-admin' : ''} ${index < 3 ? `is-top-${index + 1}` : ''}`}>
+                        <span className={`visual-score-list__rank ${index < 3 ? `rank-medal rank-medal--${index + 1}` : ''}`}>
+                            {index + 1}
                         </span>
                         <strong title={score.name}>{score.name}</strong>
                         <b>{score.score.toLocaleString('es-ES')}</b>
@@ -128,7 +132,7 @@ export default function FirebaseLeaderboard() {
                                     aria-label={`Eliminar y bloquear nombre ${score.name}`}
                                     onClick={() => void handleBanScore(score)}
                                 >
-                                    🚫
+                                    <IconBan size={13} />
                                 </button>
                                 <button
                                     type="button"
@@ -138,7 +142,7 @@ export default function FirebaseLeaderboard() {
                                     aria-label={`Eliminar puntaje de ${score.name}`}
                                     onClick={() => void handleDeleteOnly(score)}
                                 >
-                                    🗑️
+                                    <IconTrash size={13} />
                                 </button>
                             </span>
                         )}
@@ -149,13 +153,17 @@ export default function FirebaseLeaderboard() {
             {isAdmin && (
                 <div className="leaderboard-admin-panel">
                     <div className="leaderboard-admin-panel__bar">
-                        <small>🛡️ Modo moderador activo</small>
+                        <small>
+                            <IconShield size={13} />
+                            Moderador activo
+                        </small>
                         <button
                             type="button"
                             className="leaderboard-admin-panel__toggle"
                             onClick={() => setShowBlacklist((open) => !open)}
                         >
-                            {showBlacklist ? 'Ocultar lista negra' : '🚫 Lista negra'}
+                            <IconBan size={12} />
+                            <span>{showBlacklist ? 'Ocultar lista' : 'Lista negra'}</span>
                         </button>
                     </div>
 

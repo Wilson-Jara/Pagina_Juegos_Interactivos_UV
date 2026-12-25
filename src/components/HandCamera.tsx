@@ -8,6 +8,7 @@ import { clearCameraFrame, publishCameraFrame } from '../engine/cameraInput';
 import { evaluateHandOpen } from '../engine/handGesture';
 import type { CameraFrame } from '../engine/types';
 import { getCameraProfileForFps, getTargetFps, useTargetFps } from '../lib/performanceSettings';
+import { IconHandClosed, IconHandOpen } from './UiIcons';
 
 const HAND_CONNECTIONS: ReadonlyArray<[number, number]> = [
     [0, 1], [1, 2], [2, 3], [3, 4],
@@ -287,11 +288,15 @@ export default function HandCamera() {
         <div className="hand-camera" aria-label="Cámara y detector de manos">
             <video ref={videoRef} autoPlay muted playsInline />
             <canvas ref={overlayRef} aria-hidden="true" />
-            <span className={`hand-camera__badge ${trackerReady ? 'is-active' : ''}`}>{badge}</span>
+            <span className={`hand-camera__badge ${trackerReady ? 'is-active' : ''}`}>
+                <i className="hand-camera__dot" aria-hidden="true" />
+                {badge}
+            </span>
             <span className="hand-camera__privacy" aria-label="La cámara no se está grabando">NO SE ESTÁ GRABANDO</span>
             {trackerReady && gestureState !== 'none' && (
                 <span className={`hand-camera__gesture ${gestureState === 'open' ? 'is-open' : 'is-closed'}`}>
-                    {gestureState === 'open' ? '🖐️ MANO ABIERTA' : '✊ MANO CERRADA'}
+                    {gestureState === 'open' ? <IconHandOpen size={13} /> : <IconHandClosed size={13} />}
+                    <span>{gestureState === 'open' ? 'MANO ABIERTA' : 'MANO CERRADA'}</span>
                 </span>
             )}
             {showStatus && <span className="hand-camera__status">{status}</span>}

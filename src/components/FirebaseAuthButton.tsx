@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { FIREBASE_ADMIN_USERNAME, isFirebaseConfigured } from '../lib/firebase';
 import { useAdminAuth } from '../lib/auth';
+import { IconLock, IconShield } from './UiIcons';
 
 type FirebaseAuthButtonProps = {
     variant?: 'navbar' | 'console';
@@ -76,12 +77,14 @@ export default function FirebaseAuthButton({
             >
                 {variant === 'console' ? (
                     <>
-                        <span className="login-button__icon">{isAdmin ? '🛡️' : '🔒'}</span>
+                        <span className="login-button__icon">
+                            {isAdmin ? <IconShield size={15} /> : <IconLock size={15} />}
+                        </span>
                         <span>{isAdmin ? `Admin: ${FIREBASE_ADMIN_USERNAME}` : 'Acceso admin'}</span>
                     </>
                 ) : (
                     <>
-                        <span>{isAdmin ? '🛡️' : '🔒'}</span>
+                        {isAdmin ? <IconShield size={15} /> : <IconLock size={15} />}
                         <span>{user ? FIREBASE_ADMIN_USERNAME : 'Admin'}</span>
                     </>
                 )}
